@@ -1,0 +1,16 @@
+{
+  "threshold": 5,
+  "format": "javascript",
+  "minLines": 5,
+  "minTokens": 60,
+  "ignore": [
+    "vendor/**",
+    "tests/**",
+    "docs/**",
+    "node_modules/**",
+    "_site/**"
+  ],
+  "reporters": ["console"],
+  "absolute": false,
+  "gitignore": true
+}

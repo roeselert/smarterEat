@@ -1,0 +1,29 @@
+{
+  "name": "smarter-eat",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "smarterEat – browser-only PWA für persönliches Kalorien-Tracking (Deutsch)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "duplication": "jscpd --config .jscpd.json src",
+    "test:unit": "vitest run --config tests/vitest.config.js",
+    "test:e2e": "playwright test --config tests/playwright.config.js",
+    "test": "npm run test:unit && npm run test:e2e",
+    "check": "npm run lint && npm run duplication && npm run test:unit && npm run test:e2e && npm audit --omit=dev --audit-level=high"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@electric-sql/pglite": "0.6.4",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.1",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
+    "jscpd": "5.4.4",
+    "vitest": "5.1.2"
+  }
+}

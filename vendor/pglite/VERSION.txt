@@ -1,0 +1,3 @@
+@electric-sql/pglite 0.6.4
+Source: npm package @electric-sql/pglite@0.6.4 (browser ESM/WASM/data distribution)
+Vendored files: index.js, pglite.js, initdb.js, templating.js, chunk-*.js, pglite.wasm, initdb.wasm, pglite.data, LICENSE

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https: http:; object-src 'none'; base-uri 'self'; manifest-src 'self'; worker-src 'self'"
+    >
+    <meta name="description" content="smarterEat – dein lokales Kalorien-Tagebuch mit KI-Unterstützung.">
+    <meta name="theme-color" content="#1f5f3f">
+    <title>smarterEat – Kalorien-Tagebuch</title>
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+    <link rel="apple-touch-icon" href="./icons/icon-192.png">
+    <link rel="stylesheet" href="./styles/app.css">
+  </head>
+  <body>
+    <div id="app">
+      <p class="bootstrap-message">smarterEat wird geladen …</p>
+    </div>
+    <noscript>
+      <p class="error">smarterEat benötigt JavaScript. Bitte aktiviere JavaScript in deinem Browser.</p>
+    </noscript>
+    <script type="module" src="./src/smarter-eat/app-shell/boundary/app-shell.js"></script>
+  </body>
+</html>

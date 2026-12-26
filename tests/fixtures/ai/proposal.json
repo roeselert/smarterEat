@@ -1,0 +1,16 @@
+{
+  "kind": "proposal",
+  "message": "Ich habe deine Mahlzeit und Bewegung geschätzt.",
+  "items": [
+    {
+      "kind": "food",
+      "description": "Haferflocken mit Milch",
+      "kcal": 350
+    },
+    {
+      "kind": "movement",
+      "description": "30 Minuten Joggen",
+      "kcal": 300
+    }
+  ]
+}

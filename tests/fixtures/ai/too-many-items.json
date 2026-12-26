@@ -1,0 +1,261 @@
+{
+  "kind": "proposal",
+  "message": "Zu viele Einträge für einen Vorschlag.",
+  "items": [
+    {
+      "kind": "food",
+      "description": "Testsnack 1",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 2",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 3",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 4",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 5",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 6",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 7",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 8",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 9",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 10",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 11",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 12",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 13",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 14",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 15",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 16",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 17",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 18",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 19",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 20",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 21",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 22",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 23",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 24",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 25",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 26",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 27",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 28",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 29",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 30",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 31",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 32",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 33",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 34",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 35",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 36",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 37",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 38",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 39",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 40",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 41",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 42",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 43",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 44",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 45",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 46",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 47",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 48",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 49",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 50",
+      "kcal": 10
+    },
+    {
+      "kind": "food",
+      "description": "Testsnack 51",
+      "kcal": 10
+    }
+  ]
+}

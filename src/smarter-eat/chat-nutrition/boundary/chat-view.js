@@ -1,0 +1,525 @@
+import {
+  chatErrorMessage,
+  createManualFallbackForm,
+  turnFailureMessage,
+} from './manual-fallback-form.js';
+
+function isOnlineNow() {
+  return globalThis.navigator?.onLine !== false;
+}
+
+function createLabeledControl(labelText, control) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'field';
+  const label = document.createElement('label');
+  label.textContent = labelText;
+  if (control.id) {
+    label.htmlFor = control.id;
+  }
+  wrapper.append(label, control);
+  return wrapper;
+}
+
+let chatCounter = 0;
+
+export function mountChatView(
+  container,
+  { chatConversation, onDayChanged = async () => {} } = {},
+) {
+  let disposed = false;
+  let state = null;
+  let busy = false;
+  const drafts = new Map();
+  chatCounter += 1;
+  const suffix = String(chatCounter);
+
+  const section = document.createElement('section');
+  section.className = 'chat-view';
+  section.dataset.testid = 'chat-view';
+
+  const heading = document.createElement('h3');
+  heading.textContent = 'KI-Chat';
+
+  const unavailableNotice = document.createElement('p');
+  unavailableNotice.className = 'notice';
+  unavailableNotice.dataset.testid = 'ai-unavailable';
+  unavailableNotice.setAttribute('role', 'status');
+  unavailableNotice.hidden = true;
+
+  const messagesHost = document.createElement('div');
+  messagesHost.className = 'chat-messages';
+  messagesHost.dataset.testid = 'chat-messages';
+  messagesHost.setAttribute('aria-live', 'polite');
+
+  const failureHost = document.createElement('div');
+  failureHost.className = 'chat-failure-host';
+  const unavailableHost = document.createElement('div');
+  unavailableHost.className = 'chat-unavailable-host';
+  const proposalHost = document.createElement('div');
+  proposalHost.className = 'proposal-host';
+
+  const chatError = document.createElement('p');
+  chatError.className = 'error';
+  chatError.dataset.testid = 'chat-error';
+  chatError.setAttribute('role', 'alert');
+
+  const chatForm = document.createElement('form');
+  chatForm.className = 'chat-form';
+  chatForm.dataset.testid = 'chat-form';
+  chatForm.noValidate = true;
+
+  const chatInput = document.createElement('textarea');
+  chatInput.id = `chat-input-${suffix}`;
+  chatInput.rows = 2;
+  chatInput.dataset.testid = 'chat-input';
+  chatInput.placeholder = 'Beschreibe, was du gegessen oder getan hast …';
+
+  const sendButton = document.createElement('button');
+  sendButton.type = 'submit';
+  sendButton.textContent = 'Senden';
+  sendButton.dataset.testid = 'chat-send';
+
+  chatForm.append(createLabeledControl('Nachricht', chatInput), sendButton);
+
+  section.append(
+    heading,
+    unavailableNotice,
+    messagesHost,
+    failureHost,
+    proposalHost,
+    unavailableHost,
+    chatError,
+    chatForm,
+  );
+  container.replaceChildren(section);
+  updateChatControls();
+
+  function clearChatError() {
+    chatError.textContent = '';
+  }
+
+  function setChatError(message) {
+    chatError.textContent = message;
+  }
+
+  async function notifyDayChanged() {
+    try {
+      await onDayChanged();
+    } catch {
+      /* Die Tagesansicht lädt beim nächsten Rendern den aktuellen Stand. */
+    }
+  }
+
+  function updateChatControls() {
+    const canInteract = Boolean(state && state.canSend && !busy);
+    chatInput.disabled = !canInteract;
+    sendButton.disabled = !canInteract;
+    if (state && !state.canSend && state.availability !== 'available') {
+      chatInput.placeholder = 'KI ist derzeit nicht verfügbar';
+    } else if (state && !state.canSend) {
+      chatInput.placeholder = 'Bitte aktuellen Durchlauf abschließen';
+    } else {
+      chatInput.placeholder = 'Beschreibe, was du gegessen oder getan hast …';
+    }
+  }
+
+  function renderMessages(messages) {
+    messagesHost.replaceChildren();
+    for (const message of messages) {
+      const item = document.createElement('article');
+      item.className = `chat-message chat-message-${message.role}`;
+      item.dataset.testid = 'chat-message';
+      item.dataset.role = message.role;
+      const role = document.createElement('span');
+      role.className = 'chat-role';
+      role.textContent = message.role === 'user' ? 'Du' : 'KI';
+      const content = document.createElement('p');
+      content.className = 'chat-content';
+      content.textContent = message.content;
+      item.append(role, content);
+      messagesHost.append(item);
+    }
+  }
+
+  function renderProposals() {
+    proposalHost.replaceChildren();
+    const pendingProposals = state.proposals.filter((proposal) => proposal.status === 'pending');
+    for (const proposal of pendingProposals) {
+      if (!drafts.has(proposal.id)) {
+        drafts.set(
+          proposal.id,
+          proposal.items.map((item) => ({
+            kind: item.kind,
+            description: item.description,
+            kcal: item.kcal,
+          })),
+        );
+      }
+      const draftItems = drafts.get(proposal.id);
+      const card = document.createElement('article');
+      card.className = 'proposal-review';
+      card.dataset.testid = 'proposal-review';
+      card.dataset.proposalId = String(proposal.id);
+
+      const cardHeading = document.createElement('h4');
+      cardHeading.textContent = 'Vorschlag prüfen';
+      card.append(cardHeading);
+
+      const list = document.createElement('ul');
+      list.className = 'proposal-items';
+      if (draftItems.length === 0) {
+        const empty = document.createElement('li');
+        empty.className = 'empty-state';
+        empty.textContent = 'Alle Einträge wurden entfernt.';
+        list.append(empty);
+      }
+
+      draftItems.forEach((item, index) => {
+        const row = document.createElement('li');
+        row.className = 'proposal-item';
+        row.dataset.testid = 'proposal-item';
+        row.dataset.kind = item.kind;
+
+        const kindLabel = document.createElement('span');
+        kindLabel.className = 'proposal-item-kind';
+        kindLabel.textContent = item.kind === 'food' ? 'Essen' : 'Bewegung';
+
+        const descriptionInput = document.createElement('input');
+        descriptionInput.type = 'text';
+        descriptionInput.id = `proposal-desc-${suffix}-${proposal.id}-${index}`;
+        descriptionInput.autocomplete = 'off';
+        descriptionInput.dataset.testid = 'proposal-item-description';
+        descriptionInput.value = item.description;
+        descriptionInput.addEventListener('input', () => {
+          item.description = descriptionInput.value;
+        });
+
+        const kcalInput = document.createElement('input');
+        kcalInput.type = 'text';
+        kcalInput.inputMode = 'numeric';
+        kcalInput.autocomplete = 'off';
+        kcalInput.id = `proposal-kcal-${suffix}-${proposal.id}-${index}`;
+        kcalInput.dataset.testid = 'proposal-item-kcal';
+        kcalInput.value = String(item.kcal);
+        kcalInput.addEventListener('input', () => {
+          item.kcal = kcalInput.value;
+        });
+
+        const removeButton = document.createElement('button');
+        removeButton.type = 'button';
+        removeButton.textContent = 'Entfernen';
+        removeButton.dataset.testid = 'proposal-item-remove';
+        removeButton.addEventListener('click', () => {
+          draftItems.splice(index, 1);
+          renderProposals();
+        });
+
+        row.append(
+          kindLabel,
+          createLabeledControl('Beschreibung', descriptionInput),
+          createLabeledControl('Kalorien (kcal)', kcalInput),
+          removeButton,
+        );
+        list.append(row);
+      });
+      card.append(list);
+
+      const actions = document.createElement('div');
+      actions.className = 'form-actions';
+      const confirmButton = document.createElement('button');
+      confirmButton.type = 'button';
+      confirmButton.textContent = 'Bestätigen';
+      confirmButton.dataset.testid = 'proposal-confirm';
+
+      const discardButton = document.createElement('button');
+      discardButton.type = 'button';
+      discardButton.textContent = 'Verwerfen';
+      discardButton.dataset.testid = 'proposal-discard';
+
+      const cardError = document.createElement('p');
+      cardError.className = 'error';
+      cardError.dataset.testid = 'proposal-error';
+      cardError.setAttribute('role', 'alert');
+
+      let cardBusy = false;
+
+      confirmButton.addEventListener('click', async () => {
+        if (cardBusy) {
+          return;
+        }
+        cardBusy = true;
+        confirmButton.disabled = true;
+        discardButton.disabled = true;
+        cardError.textContent = '';
+        clearChatError();
+        try {
+          const items = draftItems.map((item) => ({
+            kind: item.kind,
+            description: item.description,
+            kcal: item.kcal,
+          }));
+          const nextState = await chatConversation.confirmProposal(proposal.id, items);
+          if (disposed) {
+            return;
+          }
+          drafts.delete(proposal.id);
+          state = nextState;
+          renderState();
+          await notifyDayChanged();
+        } catch (error) {
+          if (!disposed) {
+            cardError.textContent = chatErrorMessage(error);
+          }
+        } finally {
+          cardBusy = false;
+          if (confirmButton.isConnected) {
+            confirmButton.disabled = false;
+            discardButton.disabled = false;
+          }
+        }
+      });
+
+      discardButton.addEventListener('click', async () => {
+        if (cardBusy) {
+          return;
+        }
+        cardBusy = true;
+        confirmButton.disabled = true;
+        discardButton.disabled = true;
+        cardError.textContent = '';
+        clearChatError();
+        try {
+          const nextState = await chatConversation.discardProposal(proposal.id);
+          if (disposed) {
+            return;
+          }
+          drafts.delete(proposal.id);
+          state = nextState;
+          renderState();
+        } catch (error) {
+          if (!disposed) {
+            cardError.textContent = chatErrorMessage(error);
+          }
+        } finally {
+          cardBusy = false;
+          if (discardButton.isConnected) {
+            confirmButton.disabled = false;
+            discardButton.disabled = false;
+          }
+        }
+      });
+
+      actions.append(confirmButton, discardButton);
+      card.append(actions, cardError);
+      proposalHost.append(card);
+    }
+
+    for (const proposalId of [...drafts.keys()]) {
+      if (!pendingProposals.some((proposal) => proposal.id === proposalId)) {
+        drafts.delete(proposalId);
+      }
+    }
+  }
+
+  function renderFailureAndUnavailable() {
+    failureHost.replaceChildren();
+    unavailableHost.replaceChildren();
+
+    const latestTurn = state.latestTurn;
+
+    if (state.availability === 'unconfigured') {
+      unavailableNotice.textContent =
+        'Die KI ist nicht konfiguriert. Bitte URL, Token und Modell in den Einstellungen speichern oder Einträge manuell erfassen.';
+      unavailableNotice.hidden = false;
+    } else if (state.availability === 'offline') {
+      unavailableNotice.textContent =
+        'Du bist offline. Die KI ist nicht erreichbar; du kannst Einträge manuell erfassen.';
+      unavailableNotice.hidden = false;
+    } else {
+      unavailableNotice.textContent = '';
+      unavailableNotice.hidden = true;
+    }
+
+    if (latestTurn && (latestTurn.status === 'failed' || latestTurn.status === 'dismissed')) {
+      const failureBox = document.createElement('div');
+      failureBox.className = 'chat-failure';
+
+      const errorText = document.createElement('p');
+      errorText.className = 'error';
+      errorText.dataset.testid = 'ai-error';
+      errorText.setAttribute('role', 'alert');
+      errorText.textContent = turnFailureMessage(latestTurn);
+
+      const retryButton = document.createElement('button');
+      retryButton.type = 'button';
+      retryButton.textContent = 'Erneut versuchen';
+      retryButton.dataset.testid = 'ai-retry';
+      retryButton.addEventListener('click', async () => {
+        if (busy) {
+          return;
+        }
+        busy = true;
+        retryButton.disabled = true;
+        clearChatError();
+        updateChatControls();
+        try {
+          const nextState = await chatConversation.retryTurn(latestTurn.id, {
+            isOnline: isOnlineNow(),
+          });
+          if (disposed) {
+            return;
+          }
+          state = nextState;
+          renderState();
+        } catch (error) {
+          if (!disposed) {
+            setChatError(chatErrorMessage(error));
+          }
+        } finally {
+          busy = false;
+          if (!disposed) {
+            updateChatControls();
+            if (retryButton.isConnected) {
+              retryButton.disabled = false;
+            }
+          }
+        }
+      });
+
+      failureBox.append(errorText, retryButton);
+
+      if (latestTurn.status === 'failed') {
+        const manualForm = createManualFallbackForm({
+          showDismiss: true,
+          onSubmit: async (item) => {
+            clearChatError();
+            const nextState = await chatConversation.saveManualFallback(latestTurn.id, item);
+            if (disposed) {
+              return;
+            }
+            state = nextState;
+            renderState();
+            await notifyDayChanged();
+          },
+          onDismiss: async () => {
+            const nextState = await chatConversation.dismissTurn(latestTurn.id);
+            if (disposed) {
+              return;
+            }
+            state = nextState;
+            renderState();
+          },
+        });
+        failureBox.append(manualForm.element);
+      }
+
+      failureHost.append(failureBox);
+    }
+
+    const shouldShowPreemptiveForm =
+      state.availability !== 'available' &&
+      (!latestTurn || latestTurn.status !== 'failed');
+    if (shouldShowPreemptiveForm) {
+      const manualForm = createManualFallbackForm({
+        showDismiss: false,
+        onSubmit: async (item) => {
+          clearChatError();
+          const nextState = await chatConversation.addManualTodayEntry(item);
+          if (disposed) {
+            return;
+          }
+          state = nextState;
+          renderState();
+          await notifyDayChanged();
+        },
+      });
+      unavailableHost.append(manualForm.element);
+    }
+  }
+
+  function renderState() {
+    if (!state) {
+      return;
+    }
+    renderMessages(state.messages);
+    renderProposals();
+    renderFailureAndUnavailable();
+    updateChatControls();
+  }
+
+  async function loadAndRender({ clearError = true } = {}) {
+    try {
+      const nextState = await chatConversation.loadState({ isOnline: isOnlineNow() });
+      if (disposed) {
+        return;
+      }
+      state = nextState;
+      if (clearError) {
+        clearChatError();
+      }
+      renderState();
+    } catch (error) {
+      if (!disposed) {
+        setChatError(chatErrorMessage(error));
+      }
+    }
+  }
+
+  chatForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (disposed || busy || !state || !state.canSend) {
+      return;
+    }
+    busy = true;
+    clearChatError();
+    updateChatControls();
+    try {
+      const nextState = await chatConversation.sendMessage(chatInput.value, {
+        isOnline: isOnlineNow(),
+      });
+      if (disposed) {
+        return;
+      }
+      state = nextState;
+      chatInput.value = '';
+      renderState();
+    } catch (error) {
+      if (!disposed) {
+        setChatError(chatErrorMessage(error));
+      }
+    } finally {
+      busy = false;
+      if (!disposed) {
+        updateChatControls();
+      }
+    }
+  });
+
+  const onConnectivityChange = () => {
+    if (!disposed) {
+      loadAndRender();
+    }
+  };
+  window.addEventListener('online', onConnectivityChange);
+  window.addEventListener('offline', onConnectivityChange);
+  document.addEventListener('smarter-eat:config-changed', onConnectivityChange);
+
+  const ready = loadAndRender();
+
+  return {
+    element: section,
+    ready,
+    refresh() {
+      return loadAndRender();
+    },
+    destroy() {
+      disposed = true;
+      window.removeEventListener('online', onConnectivityChange);
+      window.removeEventListener('offline', onConnectivityChange);
+      document.removeEventListener('smarter-eat:config-changed', onConnectivityChange);
+      container.replaceChildren();
+    },
+  };
+}
+
+export default mountChatView;

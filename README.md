@@ -1,0 +1,126 @@
+# smarterEat
+
+smarterEat ist eine deutschsprachige, browser-only Progressive Web App (PWA) für persönliches Kalorien-Tracking. Die App besteht aus handgeschriebenem statischem HTML, CSS und nativen ES-Modulen – **ohne Produktions-Build, Bundler oder Transpiler**. Alle Daten bleiben lokal in einer vendorierten PGlite-Datenbank (IndexedDB) auf dem Gerät.
+
+## Funktionen
+
+- Ein lokales Profil (Geschlecht, Alter, Größe, Gewicht, optionale Zielanpassung) mit Mifflin-St-Jeor-Grundumsatz.
+- Heutige Ansicht mit Ampel (Grün/Gelb/Rot), Rest-Budget, Tagesbudget, Verbrauch, Grundumsatz, Bewegung, Aufnahme und Zielanpassung.
+- KI-Chat (nur heute) gegen einen OpenAI-kompatiblen `POST <baseUrl>/chat/completions`-Endpunkt; Standard-Basis-URL ist `https://router.huggingface.co/v1`.
+- Klärungsfragen und Vorschläge mit verpflichtender Prüfung/Bestätigung vor dem Speichern; lokale Chat-Historie und offene Vorschläge.
+- Manuelle Erfassung für heute als Fallback, wenn die KI nicht konfiguriert, offline oder fehlgeschlagen ist; kein automatischer Retry und keine Hintergrund-Queue.
+- Verlauf vergangener Tage mit Datumseingabe und vollständiger manueller Nachbearbeitung (Hinzufügen, Bearbeiten, Löschen); Tages-Snapshots bleiben für vergangene Tage unveränderlich.
+- Installierbare PWA mit Service Worker für Offline-Nutzung der App-Shell und lokaler Daten.
+
+## Lokale Auslieferung (ohne Build)
+
+Da die App aus statischen Dateien mit relativen URLs besteht, kann das Repository-Wurzelverzeichnis direkt mit einem beliebigen statischen HTTP-Server ausgeliefert werden, z. B.:
+
+```bash
+python3 -m http.server 8080
+# im Browser öffnen: http://localhost:8080/
+```
+
+Für Tests unter einem Unterpfad (analog zu GitHub Pages `/smarter-eat/`) wird im Test-Setup `tests/static-server.mjs` verwendet (Tester-eigener Code). Alle Laufzeit-URLs in `index.html`, `manifest.webmanifest`, `sw.js` und den ES-Modulen sind relativ, damit die App sowohl unter `/` als auch unter einem Unterpfad funktioniert.
+
+Es gibt **keinen** Build-Schritt und keine Laufzeit-Abhängigkeiten (`dependencies` in `package.json` ist leer). `devDependencies` dienen ausschließlich Entwicklung, Tests, Linting und CI.
+
+## Tests und Qualitätsprüfungen
+
+Die Testkonfigurationen und Tests liegen unter `tests/` (Tester-Eigentum). Die npm-Skripte referenzieren:
+
+- `tests/vitest.config.js` – Unit-Tests (Vitest, Coverage-Schwelle ≥ 80 % Zeilen für Control-/Entity-Module)
+- `tests/playwright.config.js` – E2E-Tests (Playwright Chromium, statischer Server unter `/smarter-eat/`)
+
+Befehle (Node ≥ 20, empfohlen Node 22):
+
+```bash
+npm ci
+npm run lint          # ESLint (Flat Config, verbietet u. a. innerHTML/eval)
+npm run duplication   # jscpd in src/ (Schwelle ≤ 5 %)
+npm run test:unit     # Vitest Unit-Tests
+npm run test:e2e      # Playwright E2E-Tests
+npm audit --omit=dev --audit-level=high
+npm run check         # lint + duplication + unit + e2e + audit (CI-Gate)
+```
+
+CI (`.github/workflows/ci.yml`) führt diese Prüfungen auf Node 22 auf Push/PR aus. Zusätzlich sind CodeQL (`.github/workflows/codeql.yml`) und Dependabot (`.github/dependabot.yml`, npm + GitHub Actions) konfiguriert.
+
+### Git-Hooks
+
+Optional kann der lokale Pre-Commit-Hook aktiviert werden:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Der Hook führt `npm run lint` und `npm run duplication` aus. Die CI bleibt die maßgebliche Qualitätsinstanz.
+
+## Deployment auf GitHub Pages
+
+`.github/workflows/pages.yml` baut nach erfolgreichem `npm run check` ein `_site`-Verzeichnis, das **nur** die Laufzeitdateien enthält:
+
+- `index.html`
+- `manifest.webmanifest`
+- `sw.js`
+- `styles/`
+- `icons/`
+- `src/`
+- `vendor/`
+
+Anschließend wird `_site` über GitHub Pages veröffentlicht. Die App funktioniert dadurch auch unter einem Unterpfad wie `https://<user>.github.io/smarter-eat/`. Da Routen nur im Speicher gehalten werden (keine History-API-Tiefenpfade), sind keine Server-Rewrites nötig.
+
+## PGlite-Vendoring und Aktualisierung
+
+PGlite wird nicht zur Laufzeit von einem CDN geladen, sondern vollständig unter `vendor/pglite/` mitgeliefert:
+
+- **Version:** `@electric-sql/pglite@0.6.4` (siehe `vendor/pglite/VERSION.txt`)
+- **Inhalt:** Browser-ESM-Distribution (`index.js`, `pglite.js`, `initdb.js`, `templating.js`, `chunk-*.js`), `pglite.wasm`, `initdb.wasm`, `pglite.data` sowie `LICENSE`.
+- **Laden:** `src/smarter-eat/local-store/boundary/pglite-loader.js` importiert `../../../../vendor/pglite/index.js` relativ; PGlite löst WASM-/Datenpfade relativ zu `import.meta.url` auf.
+- **Persistenz:** `new PGlite('idb://smarter-eat')` über `local-store`.
+
+### PGlite aktualisieren
+
+1. Neue Version von `@electric-sql/pglite` installieren (gleiche Version in `package.json` `devDependencies` pinnen).
+2. Den kompletten Browser-ESM-Build aus `node_modules/@electric-sql/pglite/dist/` kopieren: `index.js`, `pglite.js`, `initdb.js`, `templating.js`, alle referenzierten `chunk-*.js`, `pglite.wasm`, `initdb.wasm`, `pglite.data` und `LICENSE`. Keine `.map`-Dateien oder nicht referenzierten Zusatzpakete werden benötigt.
+3. `vendor/pglite/VERSION.txt` mit der neuen Version aktualisieren.
+4. Sicherstellen, dass alle neuen/entfernten Vendoring-Dateien in `PRECACHE_URLS` in `sw.js` eingetragen sind.
+5. `npm run check` und den Offline-/Reload-E2E-Test ausführen. Die CSP in `index.html` enthält `'wasm-unsafe-eval'` für WebAssembly.
+
+## Service Worker und Cache-Versionierung
+
+`sw.js` verwendet eine cache-first-Strategie für gleich-originige GET-Anfragen der App-Shell und fällt bei Navigationen auf `index.html` zurück. Nicht-GET-Anfragen (insbesondere KI-`POST`s), cross-origin Anfragen und `/chat/completions` werden **nie** abgefangen oder gecacht. Die Vorschau-Liste (`PRECACHE_URLS`) wird beim Install atomar über `cache.addAll` vorab gecacht.
+
+**Wichtig:** Bei jeder Änderung an Laufzeitdateien (`index.html`, `manifest.webmanifest`, `styles/`, `icons/`, `src/`, `vendor/`) muss `CACHE_VERSION` in `sw.js` erhöht werden (z. B. von `'v1'` auf `'v2'`). Ebenso müssen neue Laufzeitdateien in `PRECACHE_URLS` aufgenommen werden. Durch die cache-first-Strategie und die Bereinigung alter Cache-Namen beim Aktivieren erhalten Clients sonst weiterhin die alte Version. Neue Service-Worker-Versionen rufen `skipWaiting()` und `clients.claim()` auf; ein Hinweis auf eine neue Version wird in der App nicht-intrusiv angezeigt.
+
+Hinweis: Beim allerersten Besuch kann der Service Worker noch nicht offline dienen; erst nach erfolgreichem Laden und Aktivierung sind App-Shell und lokale Daten offline verfügbar.
+
+## Datenschutz und Sicherheit
+
+- **Lokal-only:** Profil, Tage, Einträge, Chat-Verlauf, Vorschläge und KI-Konfiguration werden ausschließlich lokal in PGlite/IndexedDB gespeichert. Es gibt keine Server-Backend-, Konto-, Analytics-, CDN- oder Font-Aufrufe.
+- **Einzige externe Kommunikation:** explizite KI-Anfragen an die in den Einstellungen konfigurierte Basis-URL (`POST <baseUrl>/chat/completions`) mit `Authorization: Bearer <token>`.
+- **Token:** wird nur in `inference_config` in PGlite gespeichert, als Passwortfeld eingegeben und nie vorbefüllt, nicht geloggt, nicht in URLs/localStorage/Service-Worker-Cache geschrieben und nach dem Speichern nicht in der DOM angezeigt.
+- **XSS-Schutz:** Alle Nutzer- und Provider-Texte werden über `textContent`/DOM-Knoten gerendert; `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval` und `new Function` sind per ESLint-Regeln untersagt. `index.html` enthält eine strikte CSP-Meta ohne Inline-Skripte/-Styles.
+- **SQL-Injektion:** Alle Laufzeitabfragen verwenden `$1..$n`-Platzhalter mit Parameter-Arrays über `local-store`; Schema-DDL besteht aus statischen Konstanten.
+- **Cache leeren / Daten zurücksetzen:** Da es keinen Export/Import gibt, können lokale Daten über die Browser-Website-Daten gelöscht werden.
+
+## Architekturüberblick (BCE)
+
+Die Geschäftslogik ist nach Boundary-Control-Entity (BCE) in Business Components unter `src/smarter-eat/` gegliedert:
+
+| Business Component | Verantwortung |
+| --- | --- |
+| `profile` | Profil, Validierung, Mifflin-St-Jeor-Grundumsatz, Zielanpassung, Profil-Snapshot |
+| `inference-settings` | Lokale KI-Konfiguration (Basis-URL, Token, Modell), Normalisierung, Konfiguriert-Status |
+| `daily-log` | Tage, Einträge, Summen, Budget, Ampel, Tages-/Verlaufs-/Tagesansicht |
+| `chat-nutrition` | Heutiger KI-Chat, Prompt/Parser, Inferenz-Client, Vorschlagsprüfung, Retry-/Fallback-Lebenszyklus |
+| `local-store` | PGlite-Loader, Datenbankadapter, versionierte Migrationen (Schema v1) |
+| `app-shell` | Bootstrap, In-Page-Navigation, Komposition der Ansichten, PWA-/Online-Registrierung |
+
+Dateien liegen jeweils unter `src/smarter-eat/<bc>/{boundary,control,entity}/`. Regeln: Boundaries rufen nur eigene Controls auf; Entities enthalten keine Protokoll-/UI-Belange; Benutzereingaben werden vor SQL immer über Parameter gebunden. Das Schema v1 umfasst `profile`, `inference_config`, `day`, `food_entry`, `movement_entry`, `chat_message`, `chat_turn`, `food_proposal`, `proposal_item` und `schema_migration`.
+
+## Rollback / Betrieb
+
+Die App wird als statische Dateisammlung über GitHub Pages ausgeliefert; ein Rollback entspricht dem erneuten Deploy eines früheren Commits. Lokale Browserdaten bleiben dabei erhalten. Schema-Migrationen sind versioniert (v1); künftige Änderungen sollten additiv als neue Migrationsversion erfolgen. Downgrades nach einer neueren Schemaversion werden im MVP nicht unterstützt.
+
+Bekannte Einschränkung (Assumption A4): Es wird eine einzelne PGlite-Verbindung / ein aktiver Tab angenommen; gleichzeitige Schreibzugriffe mehrerer Tabs werden im MVP nicht unterstützt.
