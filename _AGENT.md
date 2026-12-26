@@ -1,19 +1,16 @@
 # Agent Architecture & Documentation Template 
 
-
 ## Stakeholder und Stakeholder Requirements
 
 | Rolle | Nutzung | Erwartungshaltung |
 |---|---|---|
 | `User` | `Protokolliert sein Essen` | `Daten bleiben privat` |
-| `<Rolle-2>` | `<Kontakt-2>` | `<Erwartung-2>` |
 
 
 # System Kontext
 | System | Nutzung | Bemerkung |
 |---|---|---|
-| `<Rolle-1>` | `<Kontakt-1>` | `<Erwartung-1>` |
-| `<Rolle-2>` | `<Kontakt-2>` | `<Erwartung-2>` |
+| `Huggingface` | `Inference Provider` | `` |
 
 
 # Qualitätsszenarien / Änderungsszenarien
@@ -33,9 +30,10 @@
 # Deployment 
 | Technologie | Einsatzzweck | Erläuterung |
 |---|---|---|
-| `<Rolle-1>` | `<Kontakt-1>` | `<Erwartung-1>` |
-| `<Rolle-2>` | `<Kontakt-2>` | `<Erwartung-2>` |
-
+| `Github pages` | `Hosting` | `` |
+| `pglite` | `RDBMS` | `` |
+| `Browser` | `Runs PWA locally` | `` |
+ 
 ---
 
 ## 4. Basic Tooling & Operations
