@@ -1,11 +1,11 @@
-# Agent Architecture & Documentation Template (`agent.md`)
+# Agent Architecture & Documentation Template 
 
 
 ## Stakeholder und Stakeholder Requirements
 
 | Rolle | Nutzung | Erwartungshaltung |
 |---|---|---|
-| `<Rolle-1>` | `<Kontakt-1>` | `<Erwartung-1>` |
+| `User` | `Protokolliert sein Essen` | `Daten bleiben privat` |
 | `<Rolle-2>` | `<Kontakt-2>` | `<Erwartung-2>` |
 
 
