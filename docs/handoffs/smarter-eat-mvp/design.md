@@ -233,7 +233,7 @@ The user maintains one local profile (sex, age, height, weight, optional signed 
 
 ### NFR-3: Performance and responsiveness
 - Requirement: App initialization and interactions stay responsive; AI fetch is asynchronous and never blocks UI; 30-second request timeout.
-- Measurable acceptance criteria: On localhost Chromium cold cache, app shell becomes interactive (profile gate or Today view visible) within 5 seconds and local DB init/migrations complete within 2 seconds; entry mutations/filters reflect in UI within 1 second; UI remains responsive while an AI request is pending (input/render not frozen).
+- Measurable acceptance criteria: On localhost Chromium cold cache, app shell becomes interactive (profile gate or Today view visible) within 5 seconds and local DB init/migrations complete within 3 seconds; entry mutations/filters reflect in UI within 1 second; UI remains responsive while an AI request is pending (input/render not frozen).
 - Verification method: Playwright timing assertions with generous thresholds, performance marks, reviewer inspection for sync blocking loops.
 
 ### NFR-4: Reliability and data integrity

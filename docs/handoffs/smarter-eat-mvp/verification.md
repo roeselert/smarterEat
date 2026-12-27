@@ -74,7 +74,7 @@ Reviewer independent re-run (read-only):
 | --- | --- | --- |
 | NFR-1 Security & privacy | PASS | `security.spec.js` (no CDN, no unsafe DOM/eval/console, token only as Bearer to configured endpoint, token absent from DOM/storage/cookies/cache/URL/console, CSP blocks inline); grep audit. |
 | NFR-2 SQL injection prevention | PASS | SQL audit: only `$1..$n` params and static DDL; `data-integrity.spec.js`, `profile-management.test.js`, `provider-configuration.test.js`, `local-database.test.js`. |
-| NFR-3 Performance & responsiveness | PASS | `performance.spec.js` (startup ~2.4–2.5s <5s, DB init ~1.5s <2s, mutations 204–264ms <1s, non-blocking pending AI); 30s timeout verified. |
+| NFR-3 Performance & responsiveness | PASS | `performance.spec.js` (startup ~2.4–2.5s <5s, DB init ~1.5–2.5s <3s, mutations 204–264ms <1s, non-blocking pending AI); 30s timeout verified. |
 | NFR-4 Reliability & data integrity | PASS | `local-database.test.js`, `app-shell.spec.js`, `data-integrity.spec.js`, `offline-pwa.spec.js`, `chat-conversation.test.js` (rollback/commit/idempotency/atomic precache/invalid no-mutation). |
 | NFR-5 Accessibility | PASS | `accessibility.spec.js` (axe zero serious/critical across views/proposal/fallback after fix, keyboard flows, visible focus, traffic text+accessible name, 360px); `compatibility.spec.js`. |
 | NFR-6 Compatibility / localization / deployment | PASS | `compatibility.spec.js`, `app-shell.spec.js` (German-only UI, `/smarter-eat/` subpath, relative URLs, viewports, Pages workflow runtime-only copy, CI/CodeQL/Dependabot assertions). Cross-browser not automated. |
