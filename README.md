@@ -6,6 +6,7 @@ smarterEat ist eine deutschsprachige, browser-only Progressive Web App (PWA) fü
 
 - Ein lokales Profil (Geschlecht, Alter, Größe, Gewicht, optionale Zielanpassung) mit Mifflin-St-Jeor-Grundumsatz.
 - Heutige Ansicht mit Ampel (Grün/Gelb/Rot), Rest-Budget, Tagesbudget, Verbrauch, Grundumsatz, Bewegung, Aufnahme und Zielanpassung.
+- Lokaler Reduktionshinweis nach hochkalorischen Mahlzeiten (ab 500 kcal): schlägt für das nächste Mal eine kleinere Portion oder eine kalorienärmere Alternative mit konkretem Einsparpotenzial vor.
 - KI-Chat (nur heute) gegen einen OpenAI-kompatiblen `POST <baseUrl>/chat/completions`-Endpunkt; Standard-Basis-URL ist `https://router.huggingface.co/v1`.
 - Klärungsfragen und Vorschläge mit verpflichtender Prüfung/Bestätigung vor dem Speichern; lokale Chat-Historie und offene Vorschläge.
 - Manuelle Erfassung für heute als Fallback, wenn die KI nicht konfiguriert, offline oder fehlgeschlagen ist; kein automatischer Retry und keine Hintergrund-Queue.

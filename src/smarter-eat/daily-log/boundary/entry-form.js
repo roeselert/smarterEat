@@ -100,6 +100,22 @@ export function renderDayMetrics(host, day) {
     );
   }
   host.append(list);
+
+  const suggestion = day.calorieReductionSuggestion();
+  if (suggestion) {
+    const box = document.createElement('aside');
+    box.className = 'calorie-suggestion';
+    box.dataset.testid = 'calorie-suggestion';
+    box.setAttribute('aria-label', 'Tipp zur Kalorienreduktion');
+
+    const heading = document.createElement('h4');
+    heading.textContent = 'Tipp für das nächste Mal';
+    const text = document.createElement('p');
+    text.dataset.testid = 'calorie-suggestion-text';
+    text.textContent = suggestion.message;
+    box.append(heading, text);
+    host.append(box);
+  }
 }
 
 export function renderEntryList({

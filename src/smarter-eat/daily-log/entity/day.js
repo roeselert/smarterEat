@@ -1,5 +1,6 @@
 import { GoalOffset } from '../../profile/entity/goal-offset.js';
 import { ProfileSnapshot } from '../../profile/entity/profile-snapshot.js';
+import { buildCalorieReductionSuggestion } from './calorie-suggestion.js';
 import { classify } from './traffic-light.js';
 
 export function isValidDateKey(value) {
@@ -95,6 +96,10 @@ export class Day {
       effectiveBudgetKcal: this.effectiveBudgetKcal(),
       remainingKcal: this.remainingKcal(),
     });
+  }
+
+  calorieReductionSuggestion() {
+    return buildCalorieReductionSuggestion(this);
   }
 
   hasEntries() {

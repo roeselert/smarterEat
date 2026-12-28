@@ -268,6 +268,49 @@ test.describe('Today view presentation and entry management', () => {
     );
   });
 
+  test('high-calorie meal shows a concrete calorie-reduction suggestion and hides it after deletion', async ({
+    page,
+  }) => {
+    await startAppWithProfile(page, PROFILE_MALE);
+    await addManualTodayEntry(page, {
+      kind: 'food',
+      description: 'Apfel',
+      kcal: 300,
+    });
+    await expect(page.getByTestId('calorie-suggestion')).toHaveCount(0);
+
+    await addManualTodayEntry(page, {
+      kind: 'food',
+      description: 'Pizza Salami',
+      kcal: 1000,
+    });
+    const suggestion = page.getByTestId('calorie-suggestion');
+    await expect(suggestion).toBeVisible();
+    await expect(suggestion).toContainText('Tipp für das nächste Mal');
+    await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
+      'Pizza Salami',
+    );
+    await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
+      '200 kcal',
+    );
+    await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
+      'kleinere Portion',
+    );
+
+    await page.reload();
+    await expect(page.getByTestId('calorie-suggestion')).toBeVisible();
+    await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
+      'Pizza Salami',
+    );
+
+    await page
+      .getByTestId('food-list')
+      .locator('li', { hasText: 'Pizza Salami' })
+      .getByTestId('entry-delete')
+      .click();
+    await expect(page.getByTestId('calorie-suggestion')).toHaveCount(0);
+  });
+
   test('FR-6/FR-13: date rollover refreshes Today to the new local date and moves prior day into History', async ({
     page,
   }) => {
