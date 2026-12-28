@@ -25,6 +25,7 @@ import {
   listRepoFiles,
   readPngDimensions,
   readRepoText,
+  serviceWorkerCacheName,
 } from '../helpers/repo.js';
 
 function parsePrecacheUrls() {
@@ -107,9 +108,10 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
       'App ist offline verfügbar.',
     );
 
+    const cacheName = serviceWorkerCacheName();
     const stored = await getStoredCacheUrls(page);
-    expect(stored.names).toContain('smarter-eat-shell-v1');
-    const cachedPaths = stored.entries['smarter-eat-shell-v1']
+    expect(stored.names).toContain(cacheName);
+    const cachedPaths = stored.entries[cacheName]
       .map((url) => new URL(url).pathname)
       .sort();
     expect(cachedPaths).toEqual(
@@ -117,7 +119,7 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
         .map((relative) => new URL(relative, page.url()).pathname)
         .sort(),
     );
-    expect(stored.entries['smarter-eat-shell-v1'].every((url) =>
+    expect(stored.entries[cacheName].every((url) =>
       url.startsWith('http://127.0.0.1:4173/smarter-eat/'),
     )).toBe(true);
   });

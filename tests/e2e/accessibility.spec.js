@@ -20,6 +20,7 @@ import {
   sendChatMessage,
   startAppWithProfile,
   waitForChatMessages,
+  waitForServiceWorker,
 } from '../helpers/app.js';
 
 async function seriousViolations(page) {
@@ -378,5 +379,95 @@ test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
     await waitForChatMessages(page, 2);
     await expect(page.getByTestId('proposal-review')).toBeVisible();
     await assertNoOverflow('Chat-Vorschlag');
+  });
+
+  test('FR-1/NFR-3: App-Cache section is accessible, keyboard operable, German and has no 360px overflow', async ({
+    page,
+  }) => {
+    const diagnostics = await installDiagnostics(page);
+    await startAppWithProfile(page, PROFILE_MALE);
+    await waitForServiceWorker(page);
+    await openSettings(page);
+
+    const section = page.getByTestId('app-cache-section');
+    await expect(section).toBeVisible();
+    await expect(section.locator('h2')).toHaveText('App-Cache');
+    await expect(section).toContainText('PGlite');
+    const button = page.getByTestId('app-cache-clear');
+    await expect(button).toHaveText('Cache leeren und neu laden');
+    await expect(button).toBeEnabled();
+    await expect(page.getByTestId('app-cache-status')).toHaveAttribute('role', 'status');
+    await expect(page.getByTestId('app-cache-error')).toHaveAttribute('role', 'alert');
+    expect(await seriousViolations(page)).toEqual([]);
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    const metrics = await horizontalOverflow(page);
+    expect(
+      metrics.overflow,
+      `Horizontaler Überlauf Einstellungen/App-Cache: ${JSON.stringify(metrics)}`,
+    ).toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    await tabToTestId(page, 'app-cache-clear');
+    const focusStyle = await page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return {
+        outlineStyle: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+      };
+    });
+    expect(focusStyle.outlineStyle).not.toBe('none');
+    expect(focusStyle.outlineWidth).not.toBe('0px');
+
+    const loadPromise = page.waitForEvent('load');
+    await page.keyboard.press('Enter');
+    await loadPromise;
+    await expect(page.getByTestId('today-view')).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/smarter-eat/');
+    expect(diagnostics.pageErrors).toEqual([]);
+  });
+
+  test('FR-2/NFR-3: chat clear control is accessible, keyboard operable, German and has no 360px overflow', async ({
+    page,
+  }) => {
+    const diagnostics = await installDiagnostics(page);
+    const stub = await installAiStub(page);
+    stub.respondFixture('proposal.json');
+    await page.setViewportSize({ width: 360, height: 800 });
+    await openConfiguredChat(page);
+
+    await sendChatMessage(page, 'Haferflocken und Joggen');
+    await waitForChatMessages(page, 2);
+    const clearButton = page.getByTestId('chat-clear-history');
+    await expect(clearButton).toBeVisible();
+    await expect(clearButton).toHaveText('Chat-Verlauf löschen');
+    await expect(clearButton).toBeEnabled();
+    await expect(page.getByTestId('chat-error')).toHaveAttribute('role', 'alert');
+    await expect(page.getByTestId('proposal-review')).toHaveCount(1);
+    expect(await seriousViolations(page)).toEqual([]);
+
+    const metrics = await horizontalOverflow(page);
+    expect(
+      metrics.overflow,
+      `Horizontaler Überlauf Heute/Chat-Verlauf löschen: ${JSON.stringify(metrics)}`,
+    ).toBeLessThanOrEqual(0);
+
+    await tabToTestId(page, 'chat-clear-history');
+    const focusStyle = await page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return {
+        outlineStyle: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+      };
+    });
+    expect(focusStyle.outlineStyle).not.toBe('none');
+    expect(focusStyle.outlineWidth).not.toBe('0px');
+
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('chat-message')).toHaveCount(0);
+    await expect(clearButton).toBeDisabled();
+    await expect(page.getByTestId('proposal-review')).toHaveCount(1);
+    expect(await seriousViolations(page)).toEqual([]);
+    expect(diagnostics.pageErrors).toEqual([]);
   });
 });

@@ -11,6 +11,61 @@ async function createDb() {
   return createLocalDatabase({ PGliteClass: PGlite, dataDir: 'memory://' });
 }
 
+function createRawAdapter(raw) {
+  function createExecutor(target) {
+    return {
+      query: (sql, params = []) => target.query(sql, params),
+      async one(sql, params = []) {
+        const result = await target.query(sql, params);
+        return result.rows?.[0] ?? null;
+      },
+      async many(sql, params = []) {
+        const result = await target.query(sql, params);
+        return result.rows ?? [];
+      },
+    };
+  }
+  const base = createExecutor(raw);
+  let active = null;
+  const route = () => active ?? base;
+  return {
+    query: (sql, params = []) => route().query(sql, params),
+    one: (sql, params = []) => route().one(sql, params),
+    many: (sql, params = []) => route().many(sql, params),
+    async transaction(callback) {
+      if (active) {
+        return callback(active);
+      }
+      return raw.transaction(async (tx) => {
+        const executor = createExecutor(tx);
+        active = executor;
+        try {
+          return await callback(executor);
+        } finally {
+          active = null;
+        }
+      });
+    },
+  };
+}
+
+async function createV1Database() {
+  const raw = new PGlite('memory://');
+  await raw.waitReady;
+  const adapter = createRawAdapter(raw);
+  await adapter.query(`
+    CREATE TABLE IF NOT EXISTS schema_migration (
+      version INTEGER PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
+  for (const statement of MIGRATIONS[0].statements) {
+    await adapter.query(statement);
+  }
+  await adapter.query('INSERT INTO schema_migration (version) VALUES ($1)', [1]);
+  return { raw, adapter };
+}
+
 describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () => {
   it('requires a PGliteClass and transaction callback', async () => {
     await expect(createLocalDatabase({})).rejects.toThrow(TypeError);
@@ -22,15 +77,17 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
     }
   });
 
-  it('initializes schema v1 and seeds the default inference_config row', async () => {
-    expect(SCHEMA_VERSION).toBe(1);
-    expect(MIGRATIONS).toHaveLength(1);
+  it('initializes schema v2 and seeds the default inference_config row', async () => {
+    expect(SCHEMA_VERSION).toBe(2);
+    expect(MIGRATIONS).toHaveLength(2);
     expect(Object.isFrozen(MIGRATIONS)).toBe(true);
+    expect(Object.isFrozen(MIGRATIONS[1])).toBe(true);
+    expect(Object.isFrozen(MIGRATIONS[1].statements)).toBe(true);
     const db = await createDb();
     try {
       const migrationRows = await db.many('SELECT * FROM schema_migration ORDER BY version');
-      expect(migrationRows).toHaveLength(1);
-      expect(Number(migrationRows[0].version)).toBe(1);
+      expect(migrationRows).toHaveLength(2);
+      expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2]);
 
       const config = await db.one('SELECT * FROM inference_config WHERE id = $1', [1]);
       expect(config.base_url).toBe('https://router.huggingface.co/v1');
@@ -71,7 +128,8 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       await runMigrations(db);
       await runMigrations(db);
       const migrationRows = await db.many('SELECT * FROM schema_migration ORDER BY version');
-      expect(migrationRows).toHaveLength(1);
+      expect(migrationRows).toHaveLength(2);
+      expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2]);
       const configRows = await db.many('SELECT * FROM inference_config');
       expect(configRows).toHaveLength(1);
       const profileRows = await db.many('SELECT * FROM profile');
@@ -145,6 +203,201 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       expect(entries[0].description).toBe('Committed');
     } finally {
       await db.close();
+    }
+  });
+
+  it('FR-3/NFR-2: migration v2 makes chat_turn message references nullable with ON DELETE SET NULL on fresh databases', async () => {
+    const db = await createDb();
+    try {
+      const columns = await db.many(
+        `SELECT column_name, is_nullable
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'chat_turn'
+           AND column_name IN ('user_message_id', 'assistant_message_id')
+         ORDER BY column_name`,
+      );
+      expect(columns.map((row) => ({ name: row.column_name, nullable: row.is_nullable }))).toEqual([
+        { name: 'assistant_message_id', nullable: 'YES' },
+        { name: 'user_message_id', nullable: 'YES' },
+      ]);
+
+      const fks = await db.many(
+        `SELECT conname, confdeltype
+         FROM pg_constraint
+         WHERE conrelid = 'chat_turn'::regclass AND contype = 'f'
+         ORDER BY conname`,
+      );
+      const fkMap = Object.fromEntries(fks.map((row) => [row.conname, row.confdeltype]));
+      expect(fkMap.chat_turn_user_message_id_fkey).toBe('n');
+      expect(fkMap.chat_turn_assistant_message_id_fkey).toBe('n');
+
+      // Explicit NULL user_message_id is accepted after migration v2.
+      const nullTurn = await db.one(
+        `INSERT INTO chat_turn (user_message_id, target_date, status)
+         VALUES ($1, $2, $3) RETURNING *`,
+        [null, '2026-05-15', 'manual'],
+      );
+      expect(nullTurn.user_message_id).toBeNull();
+      await db.query('DELETE FROM chat_turn WHERE id = $1', [nullTurn.id]);
+
+      const userMessage = await db.one(
+        `INSERT INTO chat_message (role, content) VALUES ('user', $1) RETURNING *`,
+        ['Frische Frage'],
+      );
+      const assistantMessage = await db.one(
+        `INSERT INTO chat_message (role, content) VALUES ('assistant', $1) RETURNING *`,
+        ['Frische Antwort'],
+      );
+      const turn = await db.one(
+        `INSERT INTO chat_turn (user_message_id, assistant_message_id, target_date, status)
+         VALUES ($1, $2, $3, $4) RETURNING *`,
+        [userMessage.id, assistantMessage.id, '2026-05-15', 'answered'],
+      );
+      const proposal = await db.one(
+        `INSERT INTO food_proposal (turn_id, status) VALUES ($1, $2) RETURNING *`,
+        [turn.id, 'pending'],
+      );
+      await db.query(
+        `INSERT INTO proposal_item (proposal_id, kind, description, kcal, position)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [proposal.id, 'food', 'Apfel', 80, 0],
+      );
+
+      // Deleting chat messages must SET NULL on the turn, never cascade.
+      await db.query('DELETE FROM chat_message');
+      expect(await db.many('SELECT * FROM chat_message')).toHaveLength(0);
+      const preservedTurn = await db.one('SELECT * FROM chat_turn WHERE id = $1', [turn.id]);
+      expect(preservedTurn).not.toBeNull();
+      expect(preservedTurn.user_message_id).toBeNull();
+      expect(preservedTurn.assistant_message_id).toBeNull();
+      expect(preservedTurn.status).toBe('answered');
+      expect(preservedTurn.target_date).toBe('2026-05-15');
+      expect(await db.many('SELECT * FROM food_proposal')).toHaveLength(1);
+      expect(await db.many('SELECT * FROM proposal_item')).toHaveLength(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('FR-3/NFR-2: existing v1 database upgrades to v2 with data intact, SET NULL behavior and idempotent re-run', async () => {
+    const { raw, adapter } = await createV1Database();
+    try {
+      const v1Column = await adapter.one(
+        `SELECT is_nullable FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'chat_turn'
+           AND column_name = 'user_message_id'`,
+      );
+      expect(v1Column.is_nullable).toBe('NO');
+      const v1Fk = await adapter.one(
+        `SELECT confdeltype FROM pg_constraint WHERE conname = $1`,
+        ['chat_turn_user_message_id_fkey'],
+      );
+      expect(v1Fk.confdeltype).toBe('c');
+
+      await adapter.query(
+        `INSERT INTO profile (id, sex, age_years, height_cm, weight_kg, goal_offset_kcal)
+         VALUES (1, $1, $2, $3, $4, $5)`,
+        ['male', 30, 180, 80, null],
+      );
+      const day = await adapter.one(
+        `INSERT INTO day (day_date, profile_id, snapshot_sex, snapshot_age_years, snapshot_height_cm, snapshot_weight_kg, resting_energy_kcal, goal_offset_kcal)
+         VALUES ($1, 1, 'male', 30, 180, 80, 1780, NULL) RETURNING *`,
+        ['2026-05-15'],
+      );
+      await adapter.query(
+        `INSERT INTO food_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4)`,
+        [day.id, 'V1 Eintrag', 300, 'manual'],
+      );
+      const userMessage = await adapter.one(
+        `INSERT INTO chat_message (role, content) VALUES ('user', $1) RETURNING *`,
+        ['V1 Frage'],
+      );
+      const assistantMessage = await adapter.one(
+        `INSERT INTO chat_message (role, content) VALUES ('assistant', $1) RETURNING *`,
+        ['V1 Antwort'],
+      );
+      const turn = await adapter.one(
+        `INSERT INTO chat_turn (user_message_id, assistant_message_id, target_date, status)
+         VALUES ($1, $2, $3, $4) RETURNING *`,
+        [userMessage.id, assistantMessage.id, '2026-05-15', 'answered'],
+      );
+      const proposal = await adapter.one(
+        `INSERT INTO food_proposal (turn_id, status) VALUES ($1, $2) RETURNING *`,
+        [turn.id, 'pending'],
+      );
+      await adapter.query(
+        `INSERT INTO proposal_item (proposal_id, kind, description, kcal, position)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [proposal.id, 'food', 'V1 Item', 120, 0],
+      );
+
+      await runMigrations(adapter);
+      const versions = await adapter.many(
+        'SELECT version FROM schema_migration ORDER BY version',
+      );
+      expect(versions.map((row) => Number(row.version))).toEqual([1, 2]);
+
+      const upgradedColumn = await adapter.one(
+        `SELECT is_nullable FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'chat_turn'
+           AND column_name = 'user_message_id'`,
+      );
+      expect(upgradedColumn.is_nullable).toBe('YES');
+      const upgradedFk = await adapter.one(
+        `SELECT confdeltype FROM pg_constraint WHERE conname = $1`,
+        ['chat_turn_user_message_id_fkey'],
+      );
+      expect(upgradedFk.confdeltype).toBe('n');
+
+      // All v1 rows survive the upgrade and remain readable.
+      const profiles = await adapter.many('SELECT * FROM profile');
+      expect(profiles).toHaveLength(1);
+      expect(Number(profiles[0].age_years)).toBe(30);
+      const days = await adapter.many('SELECT * FROM day');
+      expect(days).toHaveLength(1);
+      expect(days[0].day_date).toBe('2026-05-15');
+      const entries = await adapter.many('SELECT * FROM food_entry');
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        description: 'V1 Eintrag',
+        kcal: 300,
+        source: 'manual',
+      });
+      expect(await adapter.many('SELECT * FROM chat_message')).toHaveLength(2);
+      const upgradedTurn = await adapter.one('SELECT * FROM chat_turn WHERE id = $1', [
+        turn.id,
+      ]);
+      expect(Number(upgradedTurn.user_message_id)).toBe(Number(userMessage.id));
+      expect(Number(upgradedTurn.assistant_message_id)).toBe(Number(assistantMessage.id));
+      expect(upgradedTurn.target_date).toBe('2026-05-15');
+      expect(upgradedTurn.status).toBe('answered');
+
+      // Deleting messages now sets both turn references to NULL and preserves proposals.
+      await adapter.query('DELETE FROM chat_message');
+      const preservedTurn = await adapter.one('SELECT * FROM chat_turn WHERE id = $1', [
+        turn.id,
+      ]);
+      expect(preservedTurn).not.toBeNull();
+      expect(preservedTurn.user_message_id).toBeNull();
+      expect(preservedTurn.assistant_message_id).toBeNull();
+      expect(preservedTurn.status).toBe('answered');
+      expect(await adapter.many('SELECT * FROM food_proposal')).toHaveLength(1);
+      const items = await adapter.many('SELECT * FROM proposal_item');
+      expect(items).toHaveLength(1);
+      expect(items[0].description).toBe('V1 Item');
+      expect(await adapter.many('SELECT * FROM food_entry')).toHaveLength(1);
+
+      // Re-running migrations is a no-op (no duplicate version rows or errors).
+      await runMigrations(adapter);
+      await runMigrations(adapter);
+      const finalVersions = await adapter.many(
+        'SELECT version FROM schema_migration ORDER BY version',
+      );
+      expect(finalVersions.map((row) => Number(row.version))).toEqual([1, 2]);
+      expect(await adapter.many('SELECT * FROM chat_message')).toHaveLength(0);
+      expect(await adapter.many('SELECT * FROM chat_turn')).toHaveLength(1);
+    } finally {
+      await raw.close();
     }
   });
 });

@@ -113,12 +113,26 @@ const MIGRATION_1_STATEMENTS = [
   `,
 ];
 
-export const SCHEMA_VERSION = 1;
+const MIGRATION_2_STATEMENTS = [
+  'ALTER TABLE chat_turn ALTER COLUMN user_message_id DROP NOT NULL',
+  'ALTER TABLE chat_turn DROP CONSTRAINT IF EXISTS chat_turn_user_message_id_fkey',
+  `
+  ALTER TABLE chat_turn
+    ADD CONSTRAINT chat_turn_user_message_id_fkey
+    FOREIGN KEY (user_message_id) REFERENCES chat_message(id) ON DELETE SET NULL
+  `,
+];
+
+export const SCHEMA_VERSION = 2;
 
 export const MIGRATIONS = Object.freeze([
   Object.freeze({
     version: 1,
     statements: Object.freeze(MIGRATION_1_STATEMENTS),
+  }),
+  Object.freeze({
+    version: 2,
+    statements: Object.freeze(MIGRATION_2_STATEMENTS),
   }),
 ]);
 

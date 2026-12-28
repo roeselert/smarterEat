@@ -11,6 +11,7 @@ import { createInferenceClient } from '../../chat-nutrition/boundary/inference-c
 import { createChatConversation } from '../../chat-nutrition/control/chat-conversation.js';
 import { mountChatView } from '../../chat-nutrition/boundary/chat-view.js';
 import { registerServiceWorker, setupOnlineIndicator } from './pwa-registration.js';
+import { mountAppCacheSection } from './app-cache.js';
 
 const ROUTES = Object.freeze({
   today: 'Heute',
@@ -188,12 +189,29 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
         },
       });
     } else {
-      controller = mountInferenceSettingsForm(main, {
+      const settingsView = document.createElement('div');
+      settingsView.className = 'settings-view';
+      const settingsFormHost = document.createElement('div');
+      const appCacheHost = document.createElement('div');
+      settingsView.append(settingsFormHost, appCacheHost);
+      main.append(settingsView);
+
+      const settingsFormController = mountInferenceSettingsForm(settingsFormHost, {
         providerConfiguration,
         onSaved: async () => {
           document.dispatchEvent(new CustomEvent('smarter-eat:config-changed'));
         },
       });
+      const appCacheController = mountAppCacheSection(appCacheHost);
+      controller = {
+        element: settingsView,
+        ready: Promise.all([settingsFormController.ready, appCacheController.ready]),
+        destroy() {
+          settingsFormController.destroy();
+          appCacheController.destroy();
+          main.replaceChildren();
+        },
+      };
     }
 
     activeController = controller;

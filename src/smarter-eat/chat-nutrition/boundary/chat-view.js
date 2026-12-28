@@ -37,8 +37,19 @@ export function mountChatView(
   section.className = 'chat-view';
   section.dataset.testid = 'chat-view';
 
+  const header = document.createElement('div');
+  header.className = 'chat-header';
+
   const heading = document.createElement('h3');
   heading.textContent = 'KI-Chat';
+
+  const clearButton = document.createElement('button');
+  clearButton.type = 'button';
+  clearButton.className = 'chat-clear';
+  clearButton.textContent = 'Chat-Verlauf löschen';
+  clearButton.dataset.testid = 'chat-clear-history';
+  clearButton.disabled = true;
+  header.append(heading, clearButton);
 
   const unavailableNotice = document.createElement('p');
   unavailableNotice.className = 'notice';
@@ -82,7 +93,7 @@ export function mountChatView(
   chatForm.append(createLabeledControl('Nachricht', chatInput), sendButton);
 
   section.append(
-    heading,
+    header,
     unavailableNotice,
     messagesHost,
     failureHost,
@@ -110,10 +121,18 @@ export function mountChatView(
     }
   }
 
+  function isLatestTurnPending() {
+    return (
+      state?.latestTurnStatus === 'pending' || state?.latestTurn?.status === 'pending'
+    );
+  }
+
   function updateChatControls() {
     const canInteract = Boolean(state && state.canSend && !busy);
     chatInput.disabled = !canInteract;
     sendButton.disabled = !canInteract;
+    clearButton.disabled =
+      !state || busy || state.messages.length === 0 || isLatestTurnPending();
     if (state && !state.canSend && state.availability !== 'available') {
       chatInput.placeholder = 'KI ist derzeit nicht verfügbar';
     } else if (state && !state.canSend) {
@@ -122,6 +141,38 @@ export function mountChatView(
       chatInput.placeholder = 'Beschreibe, was du gegessen oder getan hast …';
     }
   }
+
+  clearButton.addEventListener('click', async () => {
+    if (
+      disposed ||
+      busy ||
+      !state ||
+      state.messages.length === 0 ||
+      isLatestTurnPending()
+    ) {
+      return;
+    }
+    busy = true;
+    clearChatError();
+    updateChatControls();
+    try {
+      const nextState = await chatConversation.clearHistory();
+      if (disposed) {
+        return;
+      }
+      state = nextState;
+      renderState();
+    } catch (error) {
+      if (!disposed) {
+        setChatError(chatErrorMessage(error));
+      }
+    } finally {
+      busy = false;
+      if (!disposed) {
+        updateChatControls();
+      }
+    }
+  });
 
   function renderMessages(messages) {
     messagesHost.replaceChildren();
@@ -350,43 +401,48 @@ export function mountChatView(
       errorText.setAttribute('role', 'alert');
       errorText.textContent = turnFailureMessage(latestTurn);
 
-      const retryButton = document.createElement('button');
-      retryButton.type = 'button';
-      retryButton.textContent = 'Erneut versuchen';
-      retryButton.dataset.testid = 'ai-retry';
-      retryButton.addEventListener('click', async () => {
-        if (busy) {
-          return;
-        }
-        busy = true;
-        retryButton.disabled = true;
-        clearChatError();
-        updateChatControls();
-        try {
-          const nextState = await chatConversation.retryTurn(latestTurn.id, {
-            isOnline: isOnlineNow(),
-          });
-          if (disposed) {
+      failureBox.append(errorText);
+
+      const hasUserMessage =
+        latestTurn.userMessageId !== null && latestTurn.userMessageId !== undefined;
+      if (hasUserMessage) {
+        const retryButton = document.createElement('button');
+        retryButton.type = 'button';
+        retryButton.textContent = 'Erneut versuchen';
+        retryButton.dataset.testid = 'ai-retry';
+        retryButton.addEventListener('click', async () => {
+          if (busy) {
             return;
           }
-          state = nextState;
-          renderState();
-        } catch (error) {
-          if (!disposed) {
-            setChatError(chatErrorMessage(error));
-          }
-        } finally {
-          busy = false;
-          if (!disposed) {
-            updateChatControls();
-            if (retryButton.isConnected) {
-              retryButton.disabled = false;
+          busy = true;
+          retryButton.disabled = true;
+          clearChatError();
+          updateChatControls();
+          try {
+            const nextState = await chatConversation.retryTurn(latestTurn.id, {
+              isOnline: isOnlineNow(),
+            });
+            if (disposed) {
+              return;
+            }
+            state = nextState;
+            renderState();
+          } catch (error) {
+            if (!disposed) {
+              setChatError(chatErrorMessage(error));
+            }
+          } finally {
+            busy = false;
+            if (!disposed) {
+              updateChatControls();
+              if (retryButton.isConnected) {
+                retryButton.disabled = false;
+              }
             }
           }
-        }
-      });
-
-      failureBox.append(errorText, retryButton);
+        });
+        failureBox.append(retryButton);
+      }
 
       if (latestTurn.status === 'failed') {
         const manualForm = createManualFallbackForm({

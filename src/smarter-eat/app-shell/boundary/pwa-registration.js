@@ -37,7 +37,7 @@ export function registerServiceWorker({ statusElement = null } = {}) {
     .register('./sw.js', { scope: './' })
     .then((registration) => {
       const showUpdateReady = () => {
-        setStatus('Neue Version verfügbar. Bitte lade die Seite neu.');
+        setStatus('Neue Version verfügbar. Cache in den Einstellungen leeren und neu laden.');
       };
 
       if (registration.waiting) {

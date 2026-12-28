@@ -36,7 +36,10 @@ function mapMessage(row) {
 function mapTurn(row) {
   return {
     id: Number(row.id),
-    userMessageId: Number(row.user_message_id),
+    userMessageId:
+      row.user_message_id === null || row.user_message_id === undefined
+        ? null
+        : Number(row.user_message_id),
     assistantMessageId:
       row.assistant_message_id === null || row.assistant_message_id === undefined
         ? null
@@ -336,6 +339,12 @@ export function createChatConversation({
     if (turn.status !== 'failed' && turn.status !== 'dismissed') {
       throw chatError('TURN_NOT_RETRYABLE', 'Dieser Durchlauf kann nicht erneut versucht werden.');
     }
+    if (turn.user_message_id === null || turn.user_message_id === undefined) {
+      throw chatError(
+        'TURN_MESSAGE_MISSING',
+        'Die ursprüngliche Nachricht wurde gelöscht. Dieser Durchlauf kann nicht erneut versucht werden.',
+      );
+    }
 
     const online = resolveOnline(isOnline);
     await db.query(
@@ -359,6 +368,20 @@ export function createChatConversation({
       await markTurnFailed(id, inferenceError);
     }
     return loadState({ isOnline: online });
+  }
+
+  async function clearHistory() {
+    await db.transaction(async (tx) => {
+      const latest = await tx.one('SELECT * FROM chat_turn ORDER BY id DESC LIMIT 1');
+      if (latest && latest.status === 'pending') {
+        throw chatError(
+          'CHAT_BUSY',
+          'Der Chat-Verlauf kann nicht gelöscht werden, solange eine KI-Anfrage läuft.',
+        );
+      }
+      await tx.query('DELETE FROM chat_message');
+    });
+    return loadState();
   }
 
   async function dismissTurn(turnId) {
@@ -562,6 +585,7 @@ export function createChatConversation({
     loadState,
     sendMessage,
     retryTurn,
+    clearHistory,
     dismissTurn,
     saveManualFallback,
     addManualTodayEntry,

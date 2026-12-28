@@ -101,6 +101,33 @@ async function countRows(table) {
   return rows.length;
 }
 
+async function readRetentionSnapshot() {
+  return {
+    profile: await db.many(
+      'SELECT sex, age_years, height_cm, weight_kg, goal_offset_kcal FROM profile ORDER BY id',
+    ),
+    config: await db.many(
+      'SELECT base_url, api_token, model FROM inference_config ORDER BY id',
+    ),
+    days: await db.many(
+      'SELECT day_date, profile_id, resting_energy_kcal FROM day ORDER BY id',
+    ),
+    foodEntries: await db.many(
+      'SELECT day_id, description, kcal, source FROM food_entry ORDER BY id',
+    ),
+    movementEntries: await db.many(
+      'SELECT day_id, description, kcal, source FROM movement_entry ORDER BY id',
+    ),
+    proposals: await db.many('SELECT id, turn_id, status FROM food_proposal ORDER BY id'),
+    items: await db.many(
+      'SELECT proposal_id, kind, description, kcal, position FROM proposal_item ORDER BY id',
+    ),
+    turns: await db.many(
+      'SELECT id, target_date, status, error_kind, error_status FROM chat_turn ORDER BY id',
+    ),
+  };
+}
+
 async function createFailedTurn(harness, message = 'Ich hatte Nudeln') {
   harness.client.setResponder(async () => {
     throw new InferenceError('http', 500);
@@ -913,5 +940,370 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
     expect(call.messages[19].content).toBe('Nachricht 24');
     expect(call.messages[20]).toEqual({ role: 'user', content: 'Neue Nachricht' });
     expect(call.messages.some((message) => message.content === 'Nachricht 0')).toBe(false);
+  });
+
+  it('FR-2/NFR-2: clearHistory deletes all chat messages and preserves turns, proposals, items, daily data, profile and config', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => PROPOSAL);
+    await harness.chat.sendMessage('Turn A', { isOnline: true });
+    let state = await harness.chat.loadState({ isOnline: true });
+    await harness.chat.confirmProposal(state.proposals[0].id, [
+      { kind: 'food', description: 'Haferflocken', kcal: 350 },
+      { kind: 'movement', description: 'Joggen', kcal: 300 },
+    ]);
+    await harness.chat.sendMessage('Turn B', { isOnline: true });
+    await harness.chat.sendMessage('Turn C', { isOnline: true });
+    state = await harness.chat.loadState({ isOnline: true });
+    await harness.chat.discardProposal(state.proposals[2].id);
+    await harness.dayLog.addFoodEntry(TODAY, {
+      description: 'Manuell extra',
+      kcal: 111,
+      source: 'manual',
+    });
+    harness.client.setResponder(async () => {
+      throw new InferenceError('http', 500);
+    });
+    await harness.chat.sendMessage('Turn D', { isOnline: true });
+
+    expect(await countRows('chat_message')).toBe(7);
+    expect(await countRows('chat_turn')).toBe(4);
+    expect(await countRows('food_proposal')).toBe(3);
+    expect(await countRows('proposal_item')).toBe(6);
+    expect(await countRows('food_entry')).toBe(2);
+    expect(await countRows('movement_entry')).toBe(1);
+    const before = await readRetentionSnapshot();
+
+    const cleared = await harness.chat.clearHistory();
+    expect(await countRows('chat_message')).toBe(0);
+    expect(cleared.messages).toEqual([]);
+    expect(cleared.turns).toHaveLength(4);
+    for (const turn of cleared.turns) {
+      expect(turn.userMessageId).toBeNull();
+      expect(turn.assistantMessageId).toBeNull();
+    }
+    expect(cleared.turns.map((turn) => turn.status)).toEqual([
+      'answered',
+      'answered',
+      'answered',
+      'failed',
+    ]);
+    expect(cleared.turns[3]).toMatchObject({
+      errorKind: 'http',
+      errorStatus: 500,
+      targetDate: TODAY,
+    });
+    expect(cleared.proposals.map((proposal) => proposal.status)).toEqual([
+      'confirmed',
+      'pending',
+      'discarded',
+    ]);
+    expect(cleared.proposals.map((proposal) => proposal.items.length)).toEqual([2, 2, 2]);
+    expect(cleared.latestTurnId).toBe(cleared.turns[3].id);
+    expect(cleared.latestTurnStatus).toBe('failed');
+    expect(cleared.isLatestTurnFailed).toBe(true);
+    expect(cleared.availability).toBe('available');
+    expect(cleared.canSend).toBe(false);
+    expect(await readRetentionSnapshot()).toEqual(before);
+
+    const turnRows = await db.many(
+      'SELECT user_message_id, assistant_message_id FROM chat_turn ORDER BY id',
+    );
+    expect(turnRows).toHaveLength(4);
+    for (const row of turnRows) {
+      expect(row.user_message_id).toBeNull();
+      expect(row.assistant_message_id).toBeNull();
+    }
+
+    // Calling clearHistory again is idempotent and preserves everything.
+    const second = await harness.chat.clearHistory();
+    expect(second.messages).toEqual([]);
+    expect(second.turns).toHaveLength(4);
+    expect(second.proposals.map((proposal) => proposal.status)).toEqual([
+      'confirmed',
+      'pending',
+      'discarded',
+    ]);
+    expect(await readRetentionSnapshot()).toEqual(before);
+  });
+
+  it('FR-2/NFR-2: pending proposals stay confirmable and resolved proposals stay resolved on original target date after clearHistory', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => PROPOSAL);
+    await harness.chat.sendMessage('A', { isOnline: true });
+    let state = await harness.chat.loadState({ isOnline: true });
+    const proposalA = state.proposals[0];
+    await harness.chat.confirmProposal(proposalA.id, [
+      { kind: 'food', description: 'A Essen', kcal: 100 },
+    ]);
+    await harness.chat.sendMessage('B', { isOnline: true });
+    await harness.chat.sendMessage('C', { isOnline: true });
+    state = await harness.chat.loadState({ isOnline: true });
+    const proposalB = state.proposals[1];
+    const proposalC = state.proposals[2];
+    await harness.chat.discardProposal(proposalC.id);
+    await harness.chat.sendMessage('D', { isOnline: true });
+    state = await harness.chat.loadState({ isOnline: true });
+    const proposalD = state.proposals[3];
+    expect(state.proposals.map((proposal) => proposal.status)).toEqual([
+      'confirmed',
+      'pending',
+      'discarded',
+      'pending',
+    ]);
+
+    const cleared = await harness.chat.clearHistory();
+    expect(cleared.messages).toEqual([]);
+    expect(cleared.proposals.map((proposal) => proposal.status)).toEqual([
+      'confirmed',
+      'pending',
+      'discarded',
+      'pending',
+    ]);
+
+    harness.setNow(DAY_TWO);
+    const confirmed = await harness.chat.confirmProposal(proposalB.id, [
+      { kind: 'food', description: 'Nach Clear', kcal: 222 },
+    ]);
+    expect(confirmed.proposals.find((proposal) => proposal.id === proposalB.id).status).toBe(
+      'confirmed',
+    );
+    const dayOne = await harness.dayLog.getDay('2026-05-15');
+    expect(dayOne.foodEntries.map((entry) => entry.description)).toEqual([
+      'A Essen',
+      'Nach Clear',
+    ]);
+    expect(dayOne.foodEntries.map((entry) => entry.kcal)).toEqual([100, 222]);
+    const today = await harness.dayLog.getToday();
+    expect(today.dateKey).toBe('2026-05-16');
+    expect(today.foodEntries).toHaveLength(0);
+
+    const discarded = await harness.chat.discardProposal(proposalD.id);
+    expect(discarded.proposals.find((proposal) => proposal.id === proposalD.id).status).toBe(
+      'discarded',
+    );
+    expect(discarded.proposals.every((proposal) => proposal.status !== 'pending')).toBe(true);
+    await expect(harness.chat.discardProposal(proposalC.id)).rejects.toMatchObject({
+      code: 'PROPOSAL_ALREADY_RESOLVED',
+    });
+    expect((await harness.dayLog.getDay('2026-05-15')).foodEntries).toHaveLength(2);
+    expect(await countRows('chat_message')).toBe(0);
+  });
+
+  it('FR-2/NFR-2: clearHistory rejects CHAT_BUSY while the latest turn is pending, deletes nothing and does not cancel the request', async () => {
+    const harness = await createHarness();
+    let resolveResponse;
+    let markStarted;
+    const started = new Promise((resolve) => {
+      markStarted = resolve;
+    });
+    harness.client.setResponder(
+      () =>
+        new Promise((resolve) => {
+          resolveResponse = resolve;
+          markStarted();
+        }),
+    );
+    const sendPromise = harness.chat.sendMessage('Läuft noch', { isOnline: true });
+    await started;
+
+    const pendingState = await harness.chat.loadState({ isOnline: true });
+    expect(pendingState.latestTurnStatus).toBe('pending');
+    await expect(harness.chat.clearHistory()).rejects.toMatchObject({
+      code: 'CHAT_BUSY',
+      message: 'Der Chat-Verlauf kann nicht gelöscht werden, solange eine KI-Anfrage läuft.',
+    });
+    expect(await countRows('chat_message')).toBe(1);
+    expect(await countRows('chat_turn')).toBe(1);
+    const stillPending = await harness.chat.loadState({ isOnline: true });
+    expect(stillPending.latestTurnStatus).toBe('pending');
+    expect(harness.client.calls).toHaveLength(1);
+
+    resolveResponse(CLARIFICATION);
+    const finalState = await sendPromise;
+    expect(finalState.latestTurnStatus).toBe('answered');
+    expect(finalState.messages).toHaveLength(2);
+    expect(harness.client.calls).toHaveLength(1);
+  });
+
+  it('FR-2/FR-3/NFR-2: retryTurn rejects TURN_MESSAGE_MISSING for preserved failed and dismissed turns after clearHistory without inference calls', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => {
+      throw new InferenceError('http', 500);
+    });
+    const failedState = await harness.chat.sendMessage('Fehlgeschlagen', { isOnline: true });
+    const turnId = failedState.latestTurnId;
+    const cleared = await harness.chat.clearHistory();
+    expect(cleared.turns[0]).toMatchObject({
+      id: turnId,
+      userMessageId: null,
+      assistantMessageId: null,
+      status: 'failed',
+      errorKind: 'http',
+      errorStatus: 500,
+    });
+
+    const callsBefore = harness.client.calls.length;
+    await expect(
+      harness.chat.retryTurn(turnId, { isOnline: true }),
+    ).rejects.toMatchObject({
+      code: 'TURN_MESSAGE_MISSING',
+      message:
+        'Die ursprüngliche Nachricht wurde gelöscht. Dieser Durchlauf kann nicht erneut versucht werden.',
+    });
+    expect(harness.client.calls).toHaveLength(callsBefore);
+    const stillFailed = await harness.chat.loadState({ isOnline: true });
+    expect(stillFailed.latestTurnStatus).toBe('failed');
+    expect(stillFailed.messages).toEqual([]);
+
+    const dismissed = await harness.chat.dismissTurn(turnId);
+    expect(dismissed.latestTurnStatus).toBe('dismissed');
+    await expect(
+      harness.chat.retryTurn(turnId, { isOnline: true }),
+    ).rejects.toMatchObject({ code: 'TURN_MESSAGE_MISSING' });
+    expect(harness.client.calls).toHaveLength(callsBefore);
+    expect((await harness.chat.loadState({ isOnline: true })).latestTurnStatus).toBe(
+      'dismissed',
+    );
+  });
+
+  it('FR-2/FR-3/NFR-2: manual fallback still works on a preserved failed turn after clearHistory', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => {
+      throw new InferenceError('timeout');
+    });
+    const failedState = await harness.chat.sendMessage('Manuell nach Clear', {
+      isOnline: true,
+    });
+    const turnId = failedState.latestTurnId;
+    await harness.chat.clearHistory();
+
+    const state = await harness.chat.saveManualFallback(turnId, {
+      kind: 'food',
+      description: 'Banane',
+      kcal: '105',
+    });
+    expect(state.latestTurnStatus).toBe('manual');
+    expect(state.messages).toEqual([]);
+    expect(state.turns[0].userMessageId).toBeNull();
+    const today = await harness.dayLog.getToday();
+    expect(today.foodEntries).toHaveLength(1);
+    expect(today.foodEntries[0]).toMatchObject({
+      description: 'Banane',
+      kcal: 105,
+      source: 'manual',
+    });
+  });
+
+  it('FR-2: a new send after clearHistory includes only system prompt and new user message in inference context', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => CLARIFICATION);
+    await harness.chat.sendMessage('Alte Nachricht', { isOnline: true });
+    expect(harness.client.calls).toHaveLength(1);
+    const cleared = await harness.chat.clearHistory();
+    expect(cleared.messages).toEqual([]);
+
+    harness.client.setResponder(async () => PROPOSAL);
+    const state = await harness.chat.sendMessage('Neue Nachricht', { isOnline: true });
+    expect(harness.client.calls).toHaveLength(2);
+    const call = harness.client.calls[1];
+    expect(call.messages).toHaveLength(2);
+    expect(call.messages[0].role).toBe('system');
+    expect(call.messages[1]).toEqual({ role: 'user', content: 'Neue Nachricht' });
+    expect(call.messages.some((message) => message.content.includes('Alte Nachricht'))).toBe(
+      false,
+    );
+    expect(state.messages.map((message) => message.content)).toEqual([
+      'Neue Nachricht',
+      JSON.parse(PROPOSAL).message,
+    ]);
+    expect(state.turns).toHaveLength(2);
+    const [oldTurn, newTurn] = state.turns;
+    expect(oldTurn).toMatchObject({
+      userMessageId: null,
+      assistantMessageId: null,
+      status: 'answered',
+    });
+    expect(newTurn.status).toBe('answered');
+    expect(newTurn.userMessageId).toBe(state.messages[0].id);
+    expect(newTurn.assistantMessageId).toBe(state.messages[1].id);
+    expect(await countRows('chat_message')).toBe(2);
+  });
+
+  it('FR-2/NFR-2: rolls back chat message deletion when the clear transaction fails after DELETE', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => CLARIFICATION);
+    await harness.chat.sendMessage('Bleibt erhalten', { isOnline: true });
+    const wrappedDb = {
+      query: (...args) => harness.db.query(...args),
+      one: (...args) => harness.db.one(...args),
+      many: (...args) => harness.db.many(...args),
+      async transaction(callback) {
+        return harness.db.transaction(async (tx) => {
+          await callback(tx);
+          throw new Error('forced clear failure');
+        });
+      },
+    };
+    const failingChat = createChatConversation({
+      db: wrappedDb,
+      dailyLog: harness.dayLog,
+      providerConfiguration: harness.providerConfiguration,
+      inferenceClient: harness.client,
+      now: harness.now,
+    });
+
+    await expect(failingChat.clearHistory()).rejects.toThrow('forced clear failure');
+    expect(await countRows('chat_message')).toBe(2);
+    const state = await harness.chat.loadState({ isOnline: true });
+    expect(state.messages).toHaveLength(2);
+    expect(state.turns[0].userMessageId).not.toBeNull();
+    expect(state.turns[0].assistantMessageId).not.toBeNull();
+  });
+
+  it('FR-2/NFR-2: clearHistory is idempotent when no messages exist and leaves all rows untouched', async () => {
+    const harness = await createHarness();
+    const before = await readRetentionSnapshot();
+    const first = await harness.chat.clearHistory();
+    expect(first.messages).toEqual([]);
+    expect(first.turns).toEqual([]);
+    expect(first.proposals).toEqual([]);
+    const second = await harness.chat.clearHistory();
+    expect(second.messages).toEqual([]);
+    expect(await readRetentionSnapshot()).toEqual(before);
+    expect(await countRows('chat_message')).toBe(0);
+  });
+
+  it('FR-2/NFR-4: clearHistory works while offline and while AI is unconfigured', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => CLARIFICATION);
+    await harness.chat.sendMessage('Offline löschen', { isOnline: true });
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: false },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const offlineState = await harness.chat.clearHistory();
+      expect(offlineState.messages).toEqual([]);
+      expect(offlineState.availability).toBe('offline');
+      expect(offlineState.turns[0].userMessageId).toBeNull();
+    } finally {
+      if (original) {
+        Object.defineProperty(globalThis, 'navigator', original);
+      } else {
+        delete globalThis.navigator;
+      }
+    }
+
+    await harness.providerConfiguration.saveConfiguration({
+      baseUrl: 'https://ai.example.test/v1',
+      model: 'test-model',
+      token: '',
+      clearToken: true,
+    });
+    const unconfiguredState = await harness.chat.clearHistory();
+    expect(unconfiguredState.availability).toBe('unconfigured');
+    expect(unconfiguredState.messages).toEqual([]);
   });
 });

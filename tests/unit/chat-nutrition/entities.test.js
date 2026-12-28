@@ -119,6 +119,38 @@ describe('ChatTurn entity (FR-10, FR-12)', () => {
     expect(fromRow.errorKind).toBe('timeout');
     expect(() => new ChatTurn()).toThrow();
   });
+
+  it('FR-2/FR-3: supports nullable user/assistant message references and disables retry without a user message', () => {
+    const nullTurn = new ChatTurn({
+      id: 7,
+      userMessageId: null,
+      assistantMessageId: null,
+      targetDate: '2026-05-15',
+      status: 'failed',
+      errorKind: 'http',
+      errorStatus: 500,
+    });
+    expect(nullTurn.userMessageId).toBeNull();
+    expect(nullTurn.assistantMessageId).toBeNull();
+    expect(nullTurn.canRetry()).toBe(false);
+    expect(new ChatTurn({ targetDate: '2026-05-15', status: 'dismissed' }).userMessageId).toBeNull();
+    expect(
+      new ChatTurn({ targetDate: '2026-05-15', status: 'dismissed' }).canRetry(),
+    ).toBe(false);
+
+    const hydrated = ChatTurn.fromRow({
+      id: 8,
+      user_message_id: null,
+      assistant_message_id: null,
+      target_date: '2026-05-15',
+      status: 'dismissed',
+      error_kind: null,
+      error_status: null,
+    });
+    expect(hydrated.userMessageId).toBeNull();
+    expect(hydrated.assistantMessageId).toBeNull();
+    expect(hydrated.canRetry()).toBe(false);
+  });
 });
 
 describe('FoodProposal and ProposalItem entities (FR-11)', () => {

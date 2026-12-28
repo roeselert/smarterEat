@@ -334,8 +334,8 @@ test.describe('App shell, bootstrap and static delivery', () => {
       };
     });
 
-    expect(result.firstMigrations.map((row) => Number(row.version))).toEqual([1]);
-    expect(result.secondMigrations.map((row) => Number(row.version))).toEqual([1]);
+    expect(result.firstMigrations.map((row) => Number(row.version))).toEqual([1, 2]);
+    expect(result.secondMigrations.map((row) => Number(row.version))).toEqual([1, 2]);
     expect(result.firstConfig).toEqual({
       baseUrl: 'https://router.huggingface.co/v1',
       token: '',

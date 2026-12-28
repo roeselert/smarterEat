@@ -36,7 +36,10 @@ export class ChatTurn {
       throw turnError('INFERENCE_INVALID_RESPONSE', 'Ungültiger Fehlertyp.');
     }
     this.id = id === null || id === undefined ? null : Number(id);
-    this.userMessageId = Number(userMessageId);
+    this.userMessageId =
+      userMessageId === null || userMessageId === undefined
+        ? null
+        : Number(userMessageId);
     this.assistantMessageId =
       assistantMessageId === null || assistantMessageId === undefined
         ? null
@@ -75,7 +78,10 @@ export class ChatTurn {
   }
 
   canRetry() {
-    return this.status === 'failed' || this.status === 'dismissed';
+    return (
+      this.userMessageId !== null &&
+      (this.status === 'failed' || this.status === 'dismissed')
+    );
   }
 
   static fromRow(row) {

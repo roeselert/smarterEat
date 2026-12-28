@@ -43,6 +43,15 @@ export function readAiFixture(name) {
   return fs.readFileSync(path.join(AI_FIXTURES_DIR, name), 'utf8');
 }
 
+export function serviceWorkerCacheName() {
+  const sw = readRepoText('sw.js');
+  const match = sw.match(/const CACHE_VERSION = '([^']+)';/);
+  if (!match) {
+    throw new Error('CACHE_VERSION nicht in sw.js gefunden');
+  }
+  return `smarter-eat-shell-${match[1]}`;
+}
+
 export function readPngDimensions(relativePath) {
   const buffer = readRepoBuffer(relativePath);
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

@@ -368,7 +368,7 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
       };
     });
 
-    expect(result.migrationRows).toEqual([1]);
+    expect(result.migrationRows).toEqual([1, 2]);
     expect(result.configRows).toEqual([
       { id: 1, base_url: 'https://router.huggingface.co/v1' },
     ]);
@@ -376,7 +376,7 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
     expect(result.afterRollback).toEqual({ messages: 0, turns: 0 });
     expect(result.committed).toEqual(['bleibt']);
     expect(result.reopenedRows).toEqual(['bleibt']);
-    expect(result.reopenedMigrations).toEqual([1]);
+    expect(result.reopenedMigrations).toEqual([1, 2]);
   });
 
   test('FR-11/NFR-4: forced failure during proposal confirmation rolls back entries and proposal status', async ({

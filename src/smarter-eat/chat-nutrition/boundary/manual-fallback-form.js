@@ -4,6 +4,9 @@ const ERROR_MESSAGES = Object.freeze({
     'Bitte schließe zuerst den aktuellen Durchlauf ab (erneut versuchen, manuell erfassen oder ausblenden).',
   TURN_NOT_FOUND: 'Der Chat-Durchlauf wurde nicht gefunden.',
   TURN_NOT_RETRYABLE: 'Dieser Durchlauf kann nicht erneut versucht werden.',
+  TURN_MESSAGE_MISSING:
+    'Die ursprüngliche Nachricht wurde gelöscht. Dieser Durchlauf kann nicht erneut versucht werden.',
+  CHAT_BUSY: 'Der Chat-Verlauf kann nicht gelöscht werden, solange eine KI-Anfrage läuft.',
   PROPOSAL_NOT_FOUND: 'Der Vorschlag wurde nicht gefunden.',
   PROPOSAL_ALREADY_RESOLVED: 'Der Vorschlag ist bereits abgeschlossen.',
   MANUAL_ENTRY_NOT_ALLOWED: 'Eine manuelle Erfassung ist derzeit nicht möglich.',

@@ -9,8 +9,10 @@ smarterEat ist eine deutschsprachige, browser-only Progressive Web App (PWA) fü
 - KI-Chat (nur heute) gegen einen OpenAI-kompatiblen `POST <baseUrl>/chat/completions`-Endpunkt; Standard-Basis-URL ist `https://router.huggingface.co/v1`.
 - Klärungsfragen und Vorschläge mit verpflichtender Prüfung/Bestätigung vor dem Speichern; lokale Chat-Historie und offene Vorschläge.
 - Manuelle Erfassung für heute als Fallback, wenn die KI nicht konfiguriert, offline oder fehlgeschlagen ist; kein automatischer Retry und keine Hintergrund-Queue.
+- Chat-Verlauf löschen in der Heute-Ansicht: löscht sofort alle angezeigten `chat_message`-Nachrichten, bewahrt aber Durchläufe, Vorschläge, Tages-Einträge, Profil und KI-Konfiguration.
 - Verlauf vergangener Tage mit Datumseingabe und vollständiger manueller Nachbearbeitung (Hinzufügen, Bearbeiten, Löschen); Tages-Snapshots bleiben für vergangene Tage unveränderlich.
 - Installierbare PWA mit Service Worker für Offline-Nutzung der App-Shell und lokaler Daten.
+- App-Cache in den Einstellungen leeren und neu laden, um die aktuelle Version zu laden; PGlite-/IndexedDB-Daten bleiben dabei erhalten.
 
 ## Lokale Auslieferung (ohne Build)
 
@@ -102,7 +104,8 @@ Hinweis: Beim allerersten Besuch kann der Service Worker noch nicht offline dien
 - **Token:** wird nur in `inference_config` in PGlite gespeichert, als Passwortfeld eingegeben und nie vorbefüllt, nicht geloggt, nicht in URLs/localStorage/Service-Worker-Cache geschrieben und nach dem Speichern nicht in der DOM angezeigt.
 - **XSS-Schutz:** Alle Nutzer- und Provider-Texte werden über `textContent`/DOM-Knoten gerendert; `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval` und `new Function` sind per ESLint-Regeln untersagt. `index.html` enthält eine strikte CSP-Meta ohne Inline-Skripte/-Styles.
 - **SQL-Injektion:** Alle Laufzeitabfragen verwenden `$1..$n`-Platzhalter mit Parameter-Arrays über `local-store`; Schema-DDL besteht aus statischen Konstanten.
-- **Cache leeren / Daten zurücksetzen:** Da es keinen Export/Import gibt, können lokale Daten über die Browser-Website-Daten gelöscht werden.
+- **Cache leeren / Chat-Verlauf löschen:** In den Einstellungen leert „Cache leeren und neu laden“ die App-Shell-Caches (Präfix `smarter-eat-shell-`) und lädt die App neu, ohne PGlite-/IndexedDB-Daten zu verändern. In der Heute-Ansicht löscht „Chat-Verlauf löschen“ nur die angezeigten Chat-Nachrichten (`chat_message`); Durchläufe, Vorschläge, Tages-Einträge, Profil und KI-Konfiguration bleiben erhalten.
+- **Daten zurücksetzen:** Da es keinen Export/Import gibt, können alle lokalen Daten (einschließlich PGlite/IndexedDB) über die Browser-Website-Daten gelöscht werden.
 
 ## Architekturüberblick (BCE)
 
@@ -114,13 +117,13 @@ Die Geschäftslogik ist nach Boundary-Control-Entity (BCE) in Business Component
 | `inference-settings` | Lokale KI-Konfiguration (Basis-URL, Token, Modell), Normalisierung, Konfiguriert-Status |
 | `daily-log` | Tage, Einträge, Summen, Budget, Ampel, Tages-/Verlaufs-/Tagesansicht |
 | `chat-nutrition` | Heutiger KI-Chat, Prompt/Parser, Inferenz-Client, Vorschlagsprüfung, Retry-/Fallback-Lebenszyklus |
-| `local-store` | PGlite-Loader, Datenbankadapter, versionierte Migrationen (Schema v1) |
+| `local-store` | PGlite-Loader, Datenbankadapter, versionierte Migrationen (Schema v2) |
 | `app-shell` | Bootstrap, In-Page-Navigation, Komposition der Ansichten, PWA-/Online-Registrierung |
 
-Dateien liegen jeweils unter `src/smarter-eat/<bc>/{boundary,control,entity}/`. Regeln: Boundaries rufen nur eigene Controls auf; Entities enthalten keine Protokoll-/UI-Belange; Benutzereingaben werden vor SQL immer über Parameter gebunden. Das Schema v1 umfasst `profile`, `inference_config`, `day`, `food_entry`, `movement_entry`, `chat_message`, `chat_turn`, `food_proposal`, `proposal_item` und `schema_migration`.
+Dateien liegen jeweils unter `src/smarter-eat/<bc>/{boundary,control,entity}/`. Regeln: Boundaries rufen nur eigene Controls auf; Entities enthalten keine Protokoll-/UI-Belange; Benutzereingaben werden vor SQL immer über Parameter gebunden. Das Schema umfasst `profile`, `inference_config`, `day`, `food_entry`, `movement_entry`, `chat_message`, `chat_turn`, `food_proposal`, `proposal_item` und `schema_migration`. Migration v2 macht `chat_turn.user_message_id` nullable mit `ON DELETE SET NULL`, sodass das Löschen des Chat-Verlaufs Durchläufe und Vorschläge erhält.
 
 ## Rollback / Betrieb
 
-Die App wird als statische Dateisammlung über GitHub Pages ausgeliefert; ein Rollback entspricht dem erneuten Deploy eines früheren Commits. Lokale Browserdaten bleiben dabei erhalten. Schema-Migrationen sind versioniert (v1); künftige Änderungen sollten additiv als neue Migrationsversion erfolgen. Downgrades nach einer neueren Schemaversion werden im MVP nicht unterstützt.
+Die App wird als statische Dateisammlung über GitHub Pages ausgeliefert; ein Rollback entspricht dem erneuten Deploy eines früheren Commits. Lokale Browserdaten bleiben dabei erhalten. Schema-Migrationen sind versioniert; aktueller Stand ist Schema v2 (Migration v2). Künftige Änderungen sollten additiv als neue Migrationsversion erfolgen. Downgrades nach einer neueren Schemaversion werden im MVP nicht unterstützt.
 
 Bekannte Einschränkung (Assumption A4): Es wird eine einzelne PGlite-Verbindung / ein aktiver Tab angenommen; gleichzeitige Schreibzugriffe mehrerer Tabs werden im MVP nicht unterstützt.

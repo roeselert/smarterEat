@@ -453,6 +453,7 @@ form {
 .add-entry-section,
 .profile-section,
 .settings-section,
+.app-cache-section,
 .day-view,
 .history-view,
 .chat-view {
@@ -462,6 +463,7 @@ form {
 
 .profile-section,
 .settings-section,
+.app-cache-section,
 .day-view,
 .chat-view,
 .today-day {
@@ -571,6 +573,23 @@ form {
 
 .chat-view {
   margin-top: 0;
+}
+
+.chat-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.chat-header h3 {
+  margin: 0;
+}
+
+.chat-clear {
+  margin-left: auto;
 }
 
 .chat-messages {
