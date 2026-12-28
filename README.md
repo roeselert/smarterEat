@@ -13,6 +13,7 @@ smarterEat ist eine deutschsprachige, browser-only Progressive Web App (PWA) fü
 - Chat-Verlauf löschen in der Heute-Ansicht: löscht sofort alle angezeigten `chat_message`-Nachrichten, bewahrt aber Durchläufe, Vorschläge, Tages-Einträge, Profil und KI-Konfiguration.
 - Verlauf vergangener Tage mit Datumseingabe und vollständiger manueller Nachbearbeitung (Hinzufügen, Bearbeiten, Löschen); Tages-Snapshots bleiben für vergangene Tage unveränderlich.
 - Installierbare PWA mit Service Worker für Offline-Nutzung der App-Shell und lokaler Daten.
+- Daten exportieren und importieren im Bereich „Daten“ der Einstellungen: vollständige lokale Sicherung als UTF-8-JSON-Datei (`smarter-eat-backup-YYYY-MM-DD.json`) ohne API-Token; der Import prüft die Datei vollständig, ersetzt nach ausdrücklicher Bestätigung alle Nutzerdaten atomar und lädt die App neu.
 - App-Cache in den Einstellungen leeren und neu laden, um die aktuelle Version zu laden; PGlite-/IndexedDB-Daten bleiben dabei erhalten.
 
 ## Lokale Auslieferung (ohne Build)
@@ -94,7 +95,7 @@ PGlite wird nicht zur Laufzeit von einem CDN geladen, sondern vollständig unter
 
 `sw.js` verwendet eine cache-first-Strategie für gleich-originige GET-Anfragen der App-Shell und fällt bei Navigationen auf `index.html` zurück. Nicht-GET-Anfragen (insbesondere KI-`POST`s), cross-origin Anfragen und `/chat/completions` werden **nie** abgefangen oder gecacht. Die Vorschau-Liste (`PRECACHE_URLS`) wird beim Install atomar über `cache.addAll` vorab gecacht.
 
-**Wichtig:** Bei jeder Änderung an Laufzeitdateien (`index.html`, `manifest.webmanifest`, `styles/`, `icons/`, `src/`, `vendor/`) muss `CACHE_VERSION` in `sw.js` erhöht werden (z. B. von `'v1'` auf `'v2'`). Ebenso müssen neue Laufzeitdateien in `PRECACHE_URLS` aufgenommen werden. Durch die cache-first-Strategie und die Bereinigung alter Cache-Namen beim Aktivieren erhalten Clients sonst weiterhin die alte Version. Neue Service-Worker-Versionen rufen `skipWaiting()` und `clients.claim()` auf; ein Hinweis auf eine neue Version wird in der App nicht-intrusiv angezeigt.
+**Wichtig:** Bei jeder Änderung an Laufzeitdateien (`index.html`, `manifest.webmanifest`, `styles/`, `icons/`, `src/`, `vendor/`) muss `CACHE_VERSION` in `sw.js` erhöht werden (z. B. von `'v3'` auf `'v4'`). Ebenso müssen neue Laufzeitdateien in `PRECACHE_URLS` aufgenommen werden. Durch die cache-first-Strategie und die Bereinigung alter Cache-Namen beim Aktivieren erhalten Clients sonst weiterhin die alte Version. Neue Service-Worker-Versionen rufen `skipWaiting()` und `clients.claim()` auf; ein Hinweis auf eine neue Version wird in der App nicht-intrusiv angezeigt.
 
 Hinweis: Beim allerersten Besuch kann der Service Worker noch nicht offline dienen; erst nach erfolgreichem Laden und Aktivierung sind App-Shell und lokale Daten offline verfügbar.
 
@@ -106,7 +107,7 @@ Hinweis: Beim allerersten Besuch kann der Service Worker noch nicht offline dien
 - **XSS-Schutz:** Alle Nutzer- und Provider-Texte werden über `textContent`/DOM-Knoten gerendert; `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval` und `new Function` sind per ESLint-Regeln untersagt. `index.html` enthält eine strikte CSP-Meta ohne Inline-Skripte/-Styles.
 - **SQL-Injektion:** Alle Laufzeitabfragen verwenden `$1..$n`-Platzhalter mit Parameter-Arrays über `local-store`; Schema-DDL besteht aus statischen Konstanten.
 - **Cache leeren / Chat-Verlauf löschen:** In den Einstellungen leert „Cache leeren und neu laden“ die App-Shell-Caches (Präfix `smarter-eat-shell-`) und lädt die App neu, ohne PGlite-/IndexedDB-Daten zu verändern. In der Heute-Ansicht löscht „Chat-Verlauf löschen“ nur die angezeigten Chat-Nachrichten (`chat_message`); Durchläufe, Vorschläge, Tages-Einträge, Profil und KI-Konfiguration bleiben erhalten.
-- **Daten zurücksetzen:** Da es keinen Export/Import gibt, können alle lokalen Daten (einschließlich PGlite/IndexedDB) über die Browser-Website-Daten gelöscht werden.
+- **Sicherung und Wiederherstellung:** In den Einstellungen im Bereich „Daten“ kannst du alle lokal gespeicherten Daten als UTF-8-JSON-Sicherung exportieren und eine Sicherung wieder importieren. Die Sicherung enthält Profil, Tage, Essens- und Bewegungseinträge, Chat-Nachrichten, Chat-Durchläufe, Vorschläge, Vorschlagseinträge sowie Basis-URL und Modell der KI-Konfiguration; der API-Token und interne `schema_migration`-Einträge werden nie exportiert. Ein Import ersetzt nach ausdrücklicher Bestätigung alle vorhandenen Nutzerdaten atomar in einer PGlite-Transaktion, behält den aktuell gespeicherten API-Token unverändert bei (auf einem frischen Gerät bleibt er leer) und lädt die App neu. Auf einem anderen Gerät muss der Token nach dem Import erneut in den Einstellungen eingegeben werden. Die Sicherungsdateien sind unverschlüsseltes JSON mit privaten Daten und sollten sicher aufbewahrt werden. Zum Zurücksetzen auf einen leeren Stand kann eine Sicherung ohne Profil importiert oder alternativ alle Browser-Website-Daten gelöscht werden.
 
 ## Architekturüberblick (BCE)
 
@@ -118,6 +119,7 @@ Die Geschäftslogik ist nach Boundary-Control-Entity (BCE) in Business Component
 | `inference-settings` | Lokale KI-Konfiguration (Basis-URL, Token, Modell), Normalisierung, Konfiguriert-Status |
 | `daily-log` | Tage, Einträge, Summen, Budget, Ampel, Tages-/Verlaufs-/Tagesansicht |
 | `chat-nutrition` | Heutiger KI-Chat, Prompt/Parser, Inferenz-Client, Vorschlagsprüfung, Retry-/Fallback-Lebenszyklus |
+| `data-backup` | Versioniertes Sicherungsformat, Export-/Import-Validierung, atomarer Datenaustausch mit Token-Erhalt und Sequenz-Reset (ohne Schemaänderung) |
 | `local-store` | PGlite-Loader, Datenbankadapter, versionierte Migrationen (Schema v2) |
 | `app-shell` | Bootstrap, In-Page-Navigation, Komposition der Ansichten, PWA-/Online-Registrierung |
 

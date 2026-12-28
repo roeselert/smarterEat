@@ -53,6 +53,9 @@ export async function createLocalDatabase({ PGliteClass, dataDir = 'idb://smarte
         }
       });
     },
+    async flush() {
+      await raw.syncToFs();
+    },
     async close() {
       await raw.close();
     },

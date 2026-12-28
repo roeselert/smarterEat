@@ -471,6 +471,7 @@ form {
 .profile-section,
 .settings-section,
 .app-cache-section,
+.data-section,
 .day-view,
 .history-view,
 .chat-view {
@@ -481,6 +482,7 @@ form {
 .profile-section,
 .settings-section,
 .app-cache-section,
+.data-section,
 .day-view,
 .chat-view,
 .today-day {
@@ -488,6 +490,49 @@ form {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
+}
+
+.data-section h2,
+.data-section h3 {
+  margin-top: 0;
+}
+
+.data-block {
+  margin-top: 1rem;
+  min-width: 0;
+}
+
+.data-token-note {
+  margin: 0.5rem 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.data-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.data-section input[type='file'] {
+  padding: 0.4rem;
+}
+
+.data-import-confirmation {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  min-width: 0;
+}
+
+.data-import-summary {
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .add-entry-section,

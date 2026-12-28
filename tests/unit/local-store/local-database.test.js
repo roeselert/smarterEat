@@ -11,6 +11,50 @@ async function createDb() {
   return createLocalDatabase({ PGliteClass: PGlite, dataDir: 'memory://' });
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createFlushSpyHarness() {
+  const state = {
+    instance: null,
+    syncCalls: [],
+    syncImpl: null,
+  };
+  class FlushSpyPGlite extends PGlite {
+    constructor(dataDir) {
+      super(dataDir);
+      state.instance = this;
+    }
+
+    async syncToFs(relaxedDurability) {
+      state.syncCalls.push(relaxedDurability ?? null);
+      if (state.syncImpl) {
+        return await state.syncImpl(relaxedDurability);
+      }
+      return await super.syncToFs(relaxedDurability);
+    }
+  }
+  return {
+    state,
+    async create() {
+      const db = await createLocalDatabase({
+        PGliteClass: FlushSpyPGlite,
+        dataDir: 'memory://',
+      });
+      // Ignore initialization/migration syncs; focus assertions on explicit flush() calls.
+      state.syncCalls.length = 0;
+      return db;
+    },
+  };
+}
+
 function createRawAdapter(raw) {
   function createExecutor(target) {
     return {
@@ -201,6 +245,70 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       const entries = await db.many('SELECT * FROM food_entry');
       expect(entries).toHaveLength(1);
       expect(entries[0].description).toBe('Committed');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('FR-3/NFR-2: exposes flush() that calls raw.syncToFs() once and resolves only after sync completes', async () => {
+    const harness = createFlushSpyHarness();
+    const db = await harness.create();
+    try {
+      expect(typeof db.flush).toBe('function');
+      const gate = deferred();
+      let syncCompleted = false;
+      let flushSettled = false;
+      harness.state.syncImpl = async () => {
+        await gate.promise;
+        syncCompleted = true;
+      };
+
+      const flushPromise = db.flush().then(() => {
+        flushSettled = true;
+      });
+
+      expect(harness.state.syncCalls).toHaveLength(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(syncCompleted).toBe(false);
+      expect(flushSettled).toBe(false);
+
+      gate.resolve();
+      await flushPromise;
+      expect(syncCompleted).toBe(true);
+      expect(flushSettled).toBe(true);
+      expect(harness.state.syncCalls).toHaveLength(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('FR-3/NFR-2: flush() propagates syncToFs rejection without masking and can be retried', async () => {
+    const harness = createFlushSpyHarness();
+    const db = await harness.create();
+    try {
+      const rawFailure = new Error('simulierter syncToFs Fehler');
+      harness.state.syncImpl = async () => {
+        throw rawFailure;
+      };
+
+      let caught = null;
+      try {
+        await db.flush();
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBe(rawFailure);
+      expect(harness.state.syncCalls).toHaveLength(1);
+
+      // Retrying after a rejected flush calls syncToFs again and succeeds.
+      harness.state.syncImpl = async () => {};
+      await expect(db.flush()).resolves.toBeUndefined();
+      expect(harness.state.syncCalls).toHaveLength(2);
+
+      // Existing adapter behavior remains usable after flush calls.
+      const row = await db.one('SELECT $1::int AS value', [42]);
+      expect(Number(row.value)).toBe(42);
     } finally {
       await db.close();
     }

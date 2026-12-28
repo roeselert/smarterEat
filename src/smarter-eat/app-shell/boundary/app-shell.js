@@ -10,6 +10,8 @@ import { mountHistoryView } from '../../daily-log/boundary/history-view.js';
 import { createInferenceClient } from '../../chat-nutrition/boundary/inference-client.js';
 import { createChatConversation } from '../../chat-nutrition/control/chat-conversation.js';
 import { mountChatView } from '../../chat-nutrition/boundary/chat-view.js';
+import { createBackupManagement } from '../../data-backup/control/backup-management.js';
+import { mountDataBackupSection } from '../../data-backup/boundary/backup-section.js';
 import { registerServiceWorker, setupOnlineIndicator } from './pwa-registration.js';
 import { mountAppCacheSection } from './app-cache.js';
 
@@ -51,6 +53,7 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
 
   const profileManagement = createProfileManagement({ db });
   const providerConfiguration = createProviderConfiguration({ db });
+  const dataBackup = createBackupManagement({ db });
   const dayLog = createDayLog({ db, profileManagement });
   const inferenceClient = createInferenceClient();
   const chatConversation = createChatConversation({
@@ -193,7 +196,8 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
       settingsView.className = 'settings-view';
       const settingsFormHost = document.createElement('div');
       const appCacheHost = document.createElement('div');
-      settingsView.append(settingsFormHost, appCacheHost);
+      const dataHost = document.createElement('div');
+      settingsView.append(settingsFormHost, appCacheHost, dataHost);
       main.append(settingsView);
 
       const settingsFormController = mountInferenceSettingsForm(settingsFormHost, {
@@ -203,12 +207,18 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
         },
       });
       const appCacheController = mountAppCacheSection(appCacheHost);
+      const dataController = mountDataBackupSection(dataHost, { dataBackup });
       controller = {
         element: settingsView,
-        ready: Promise.all([settingsFormController.ready, appCacheController.ready]),
+        ready: Promise.all([
+          settingsFormController.ready,
+          appCacheController.ready,
+          dataController.ready,
+        ]),
         destroy() {
           settingsFormController.destroy();
           appCacheController.destroy();
+          dataController.destroy();
           main.replaceChildren();
         },
       };
