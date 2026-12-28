@@ -11,10 +11,12 @@
     "lint": "eslint .",
     "duplication": "jscpd --config .jscpd.json src",
     "build:space": "node scripts/build-space.js",
+    "verify:space": "node scripts/verify-space.js",
+    "check:space": "npm run lint && npm run duplication && npm run test:unit && npm run build:space && npm run verify:space",
     "test:unit": "vitest run --config tests/vitest.config.js",
     "test:e2e": "playwright test --config tests/playwright.config.js",
     "test": "npm run test:unit && npm run test:e2e",
-    "check": "npm run lint && npm run duplication && npm run test:unit && npm run test:e2e && npm audit --omit=dev --audit-level=high"
+    "check": "npm run check:space && npm run test:e2e && npm audit --omit=dev --audit-level=high"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

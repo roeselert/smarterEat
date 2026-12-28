@@ -102,24 +102,26 @@ test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
       'Axe serious/critical Verstöße am Login-Gate',
     ).toEqual([]);
 
-    // Hold the authorize request so the loading state can be inspected.
-    let releaseAuthorize;
-    let markAuthorize;
-    const authorizeGate = new Promise((resolve) => {
-      releaseAuthorize = resolve;
-    });
-    const authorizeSeen = new Promise((resolve) => {
-      markAuthorize = resolve;
-    });
+    // Intercept the authorize navigation with 204 so the loading state stays
+    // observable while the document remains alive; the second attempt follows
+    // the mocked OAuth redirect.
+    const authorizeUrls = [];
     await page.route(OAUTH_AUTHORIZE_RE, async (route) => {
-      markAuthorize();
-      await authorizeGate;
+      if (authorizeUrls.length === 0) {
+        authorizeUrls.push(route.request().url());
+        await route.fulfill({ status: 204, body: '' });
+        return;
+      }
       await route.fallback();
     });
 
     await tabToTestId(page, 'login-button');
     await page.keyboard.press('Enter');
-    await authorizeSeen;
+    await expect
+      .poll(() => authorizeUrls.length, {
+        message: 'Authorize-Anfrage nicht beobachtet',
+      })
+      .toBe(1);
     await expect(page.getByTestId('login-status')).toHaveText(
       'Anmeldung mit Hugging Face läuft …',
     );
@@ -128,7 +130,7 @@ test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
       await seriousViolations(page),
       'Axe serious/critical Verstöße im Ladezustand',
     ).toEqual([]);
-    releaseAuthorize();
+    await page.goto(authorizeUrls[0]);
 
     await expect(page.getByTestId('today-view')).toBeVisible({ timeout: 20000 });
     await expect(page.getByTestId('account-status')).toHaveText(

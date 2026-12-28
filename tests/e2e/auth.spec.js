@@ -68,18 +68,14 @@ test.describe('Hugging Face OAuth gate and session lifecycle', () => {
     await expect(page.locator('nav')).toHaveCount(0);
     await expect(page.getByTestId('data-route')).toHaveCount(0);
 
-    expect(
-      diagnostics.requests.filter((request) =>
-        request.url.includes('/vendor/pglite/'),
-      ),
-    ).toEqual([]);
-    expect(
-      diagnostics.requests.some(
-        (request) =>
-          request.url.includes('/local-store/') &&
-          request.url.includes('pglite'),
-      ),
-    ).toBe(false);
+    // The app-shell module graph statically imports helper modules (including
+    // pglite-loader.js), but must not load PGlite runtime assets or open a DB.
+    const pgliteRuntimeRequests = diagnostics.requests.filter(
+      (request) =>
+        request.url.includes('/vendor/pglite/') ||
+        /\/pglite\.(?:wasm|data)(?:[?#]|$)/.test(request.url),
+    );
+    expect(pgliteRuntimeRequests).toEqual([]);
     expect(await listIndexedDbNames(page)).toEqual([]);
     expect(await readIdbJournal(page)).toEqual([]);
     expect(oauth.authorizeRequests).toHaveLength(0);
@@ -98,23 +94,25 @@ test.describe('Hugging Face OAuth gate and session lifecycle', () => {
     await page.goto('./');
     await expect(page.getByTestId('login-gate')).toBeVisible();
 
-    // Hold authorize so pending storage and loading state are observable.
-    let releaseAuthorize;
-    let markAuthorize;
-    const authorizeGate = new Promise((resolve) => {
-      releaseAuthorize = resolve;
-    });
-    const authorizeSeen = new Promise((resolve) => {
-      markAuthorize = resolve;
-    });
+    // Intercept the authorize navigation with 204 so the document stays alive
+    // while the loading state is observable; the second attempt follows the
+    // mocked OAuth redirect.
+    const authorizeUrls = [];
     await page.route(OAUTH_AUTHORIZE_RE, async (route) => {
-      markAuthorize();
-      await authorizeGate;
+      if (authorizeUrls.length === 0) {
+        authorizeUrls.push(route.request().url());
+        await route.fulfill({ status: 204, body: '' });
+        return;
+      }
       await route.fallback();
     });
 
     await page.getByTestId('login-button').click();
-    await authorizeSeen;
+    await expect
+      .poll(() => authorizeUrls.length, {
+        message: 'Authorize-Anfrage nicht beobachtet',
+      })
+      .toBe(1);
     const pending = await readStoredPending(page);
     expect(pending).not.toBeNull();
     expect(pending.state.length).toBeGreaterThan(20);
@@ -125,7 +123,7 @@ test.describe('Hugging Face OAuth gate and session lifecycle', () => {
       'Anmeldung mit Hugging Face läuft …',
     );
     await expect(page.getByTestId('login-button')).toBeDisabled();
-    releaseAuthorize();
+    await page.goto(authorizeUrls[0]);
 
     await expect(page.getByTestId('today-view')).toBeVisible({ timeout: 20000 });
     await expect(page.getByTestId('profile-gate')).toBeVisible();
@@ -318,6 +316,8 @@ test.describe('Hugging Face OAuth gate and session lifecycle', () => {
         label: 'access_denied callback error',
         oauthOptions: { authorizeError: 'access_denied' },
         expected: 'Die Anmeldung wurde abgebrochen.',
+        expectedTokenRequests: 0,
+        expectedUserinfoRequests: 0,
       },
       {
         label: 'server_error callback error with raw description',
@@ -328,12 +328,16 @@ test.describe('Hugging Face OAuth gate and session lifecycle', () => {
         expected:
           'Die Anmeldung mit Hugging Face ist fehlgeschlagen. Bitte versuche es erneut.',
         forbidden: [RAW_DESCRIPTION],
+        expectedTokenRequests: 0,
+        expectedUserinfoRequests: 0,
       },
       {
         label: 'state mismatch',
         oauthOptions: { redirectStateOverride: 'tampered-state-value' },
         expected:
           'Die Anmeldung mit Hugging Face ist fehlgeschlagen. Bitte versuche es erneut.',
+        expectedTokenRequests: 0,
+        expectedUserinfoRequests: 0,
       },
       {
         label: 'callback without pending',

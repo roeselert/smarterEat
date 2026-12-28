@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
+  REPO_ROOT,
   listRepoFiles,
   readRepoText,
   repoFileExists,
@@ -7,6 +10,10 @@ import {
 
 const EXPECTED_CSP =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://huggingface.co https://router.huggingface.co; object-src 'none'; base-uri 'self'; manifest-src 'self'; worker-src 'self'";
+const EXPECTED_BUILD_COMMAND =
+  'npm ci --include=dev && npm run check:space';
+const ACTIVE_GITHUB_CONFIG_REFERENCE =
+  /\.github\/(?:workflows|dependabot)|github\/codeql-action|actions\/checkout|GitHub Actions|GitHub Pages|\b_site\b/i;
 
 function readFrontMatter(markdown) {
   const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -31,8 +38,15 @@ function parsePrecacheUrls(swSource) {
   return [...block[1].matchAll(/'\.\/([^']+)'/g)].map((match) => match[1]);
 }
 
+function expectExecutable(relativePath) {
+  const fullPath = path.join(REPO_ROOT, relativePath);
+  expect(fs.existsSync(fullPath), `${relativePath} fehlt`).toBe(true);
+  const mode = fs.statSync(fullPath).mode;
+  expect(mode & 0o111, `${relativePath} muss ausführbar sein`).not.toBe(0);
+}
+
 test.describe('Static Hugging Face Space deployment contract', () => {
-  test('FR-18/FR-17: README front matter, build script and CI metadata describe the static Space deployment', async () => {
+  test('FR-1/FR-2/FR-5: README front matter, scripts and hooks describe the HF Space build gate', async () => {
     const readme = readRepoText('README.md');
     const frontMatter = readFrontMatter(readme);
     const lines = frontMatter.split(/\r?\n/).map((line) => line.trimEnd());
@@ -40,46 +54,40 @@ test.describe('Static Hugging Face Space deployment contract', () => {
       expect.arrayContaining([
         'sdk: static',
         'app_file: dist/index.html',
-        'app_build_command: npm run build:space',
+        `app_build_command: ${EXPECTED_BUILD_COMMAND}`,
         'hf_oauth: true',
         'hf_oauth_expiration_minutes: 480',
         'hf_oauth_scopes:',
         '  - inference-api',
       ]),
     );
-
-    // GitHub Pages deployment is replaced; CI, CodeQL, Dependabot and hooks stay.
-    expect(repoFileExists('.github/workflows/pages.yml')).toBe(false);
-    const ci = readRepoText('.github/workflows/ci.yml');
-    expect(ci).toContain('node-version: 22');
-    expect(ci).toContain('npm ci');
-    expect(ci).toContain('npx playwright install --with-deps chromium');
-    expect(ci).toContain('npm run check');
-    expect(ci).toContain('npm audit --omit=dev --audit-level=high');
-    expect(ci).not.toMatch(/pages|_site|gh-pages/i);
-    const codeql = readRepoText('.github/workflows/codeql.yml');
-    expect(codeql).toContain('languages: javascript-typescript');
-    expect(codeql).toContain('github/codeql-action/init@');
-    const dependabot = readRepoText('.github/dependabot.yml');
-    expect(dependabot).toMatch(/package-ecosystem:\s*"npm"/);
-    expect(dependabot).toMatch(/package-ecosystem:\s*"github-actions"/);
-    const preCommit = readRepoText('.githooks/pre-commit');
-    expect(preCommit).toContain('npm run lint');
-    expect(preCommit).toContain('npm run duplication');
-
-    expect(readme).toContain('Hugging Face Space');
-    expect(readme).toContain('npm run build:space');
-    expect(readme).toContain('CodeQL');
-    expect(readme).toContain('Dependabot');
-    expect(readme).not.toMatch(/GitHub Pages deployment/i);
+    expect(
+      lines.filter((line) => line.startsWith('app_build_command:')),
+    ).toEqual([`app_build_command: ${EXPECTED_BUILD_COMMAND}`]);
+    expect(lines).not.toContain('app_build_command: npm run build:space');
 
     const packageJson = JSON.parse(readRepoText('package.json'));
-    expect(packageJson.scripts['build:space']).toBe(
-      'node scripts/build-space.js',
+    expect(packageJson.scripts).toMatchObject({
+      lint: 'eslint .',
+      duplication: 'jscpd --config .jscpd.json src',
+      'build:space': 'node scripts/build-space.js',
+      'verify:space': 'node scripts/verify-space.js',
+      'check:space':
+        'npm run lint && npm run duplication && npm run test:unit && npm run build:space && npm run verify:space',
+      'test:unit': 'vitest run --config tests/vitest.config.js',
+      'test:e2e': 'playwright test --config tests/playwright.config.js',
+      test: 'npm run test:unit && npm run test:e2e',
+      check:
+        'npm run check:space && npm run test:e2e && npm audit --omit=dev --audit-level=high',
+    });
+    expect(packageJson.scripts['check:space']).not.toMatch(
+      /playwright|test:e2e|audit/i,
     );
     expect(packageJson.dependencies ?? {}).toEqual({});
+    expect(repoFileExists('package-lock.json')).toBe(true);
 
     const buildScript = readRepoText('scripts/build-space.js');
+    expect(buildScript).toContain('export const RUNTIME_ENTRIES = Object.freeze(');
     expect(buildScript).toContain("'index.html'");
     expect(buildScript).toContain("'manifest.webmanifest'");
     expect(buildScript).toContain("'sw.js'");
@@ -90,6 +98,7 @@ test.describe('Static Hugging Face Space deployment contract', () => {
     expect(buildScript).not.toMatch(
       /'tests'|'docs'|'package\.json'|'package-lock\.json'|'scripts'/,
     );
+    expect(buildScript).not.toMatch(/\.github|codeql|dependabot/i);
     // Build script uses only Node built-in modules (no bundler dependency).
     const importSpecifiers = [
       ...buildScript.matchAll(/from\s+['"]([^'"]+)['"]/g),
@@ -97,9 +106,103 @@ test.describe('Static Hugging Face Space deployment contract', () => {
     expect(importSpecifiers.sort()).toEqual(
       ['node:fs', 'node:path', 'node:url'].sort(),
     );
+
+    expect(repoFileExists('scripts/verify-space.js')).toBe(true);
+    const verifyScript = readRepoText('scripts/verify-space.js');
+    expect(verifyScript).toContain('export function verifySpace(');
+    expect(verifyScript).toContain('{ projectRoot = defaultProjectRoot } = {}');
+    expect(verifyScript).toContain('Verbotener Nicht-Laufzeit');
+    expect(verifyScript).toContain('app_build_command');
+    expect(verifyScript).not.toMatch(/ci\.yml|codeql\.yml|dependabot\.yml/i);
+    const verifyImports = [
+      ...verifyScript.matchAll(/from\s+['"]([^'"]+)['"]/g),
+    ].map((match) => match[1]);
+    expect(verifyImports.sort()).toEqual(
+      ['./build-space.js', 'node:fs', 'node:path', 'node:url'].sort(),
+    );
+
+    expectExecutable('.githooks/pre-commit');
+    const preCommit = readRepoText('.githooks/pre-commit');
+    expect(preCommit).toContain('#!/bin/sh');
+    expect(preCommit).toContain('set -e');
+    expect(preCommit).toContain('npm run lint');
+    expect(preCommit).toContain('npm run duplication');
+
+    expectExecutable('.githooks/pre-push');
+    const prePush = readRepoText('.githooks/pre-push');
+    expect(prePush).toContain('#!/bin/sh');
+    expect(prePush).toContain('set -e');
+    expect(prePush).toContain('npm run check');
+
+    expect(readme).toContain('Hugging Face Space');
+    expect(readme).toContain(EXPECTED_BUILD_COMMAND);
+    expect(readme).toContain('npm run check:space');
+    expect(readme).toContain('npm run verify:space');
+    expect(readme).toContain('npm run check');
+    expect(readme).toContain('npm audit --omit=dev --audit-level=high');
+    expect(readme).toContain('core.hooksPath .githooks');
+    expect(readme).toContain('--directory dist');
+    expect(readme).toContain('package-lock.json');
+    expect(readme).toMatch(/404/);
+    expect(readme).toMatch(/Rollback/i);
+    expect(readme).toMatch(/Revert/i);
+    expect(readme).toMatch(/umgangen|bypass/i);
   });
 
-  test('FR-18/NFR-7: dist is excluded from git, ESLint and jscpd while runtime files stay tracked', async () => {
+  test('FR-4/FR-6/NFR-2/NFR-3: GitHub automation is removed and docs describe HF-only pipeline and local controls', async () => {
+    expect(repoFileExists('.github')).toBe(false);
+    expect(fs.existsSync(path.join(REPO_ROOT, '.github'))).toBe(false);
+    expect(fs.readdirSync(REPO_ROOT)).not.toContain('.github');
+    for (const removedPath of [
+      '.github/workflows/ci.yml',
+      '.github/workflows/codeql.yml',
+      '.github/dependabot.yml',
+      '.github/workflows/pages.yml',
+    ]) {
+      expect(repoFileExists(removedPath), removedPath).toBe(false);
+    }
+    expect(listRepoFiles('.github')).toEqual([]);
+
+    const readme = readRepoText('README.md');
+    expect(readme).toMatch(/CodeQL/);
+    expect(readme).toMatch(/Dependabot/);
+    expect(readme).toMatch(/entfernt/);
+    expect(readme).toMatch(/npm audit --omit=dev --audit-level=high/);
+    expect(readme).toMatch(/package-lock\.json/);
+    expect(readme).toMatch(/ESLint/);
+    expect(readme).not.toMatch(ACTIVE_GITHUB_CONFIG_REFERENCE);
+
+    const agent = readRepoText('AGENT.md');
+    expect(agent).toContain('Hugging Face Static Space');
+    expect(agent).toContain(EXPECTED_BUILD_COMMAND);
+    expect(agent).toContain('verify:space');
+    expect(agent).toContain('RUNTIME_ENTRIES');
+    expect(agent).toContain('.githooks/pre-push');
+    expect(agent).toContain('core.hooksPath .githooks');
+    expect(agent).toMatch(/CodeQL/);
+    expect(agent).toMatch(/Dependabot/);
+    expect(agent).toMatch(/entfernt/);
+    expect(agent).not.toMatch(ACTIVE_GITHUB_CONFIG_REFERENCE);
+
+    const arc42 = readRepoText('docs/arc42/arc42.md');
+    expect(arc42).toContain('Hugging Face Space build Job');
+    expect(arc42).toContain(EXPECTED_BUILD_COMMAND);
+    expect(arc42).toContain('verify:space');
+    expect(arc42).toContain('app_file: dist/index.html');
+    expect(arc42).toContain('.githooks/pre-push');
+    expect(arc42).toMatch(/CodeQL SAST and Dependabot[\s\S]*removed/i);
+    expect(arc42).not.toMatch(ACTIVE_GITHUB_CONFIG_REFERENCE);
+
+    // Historical handoffs remain present as historical records.
+    expect(repoFileExists('docs/handoffs/hf-static-space/design.md')).toBe(
+      true,
+    );
+    expect(repoFileExists('docs/handoffs/smarter-eat-mvp/design.md')).toBe(
+      true,
+    );
+  });
+
+  test('FR-2/FR-3/NFR-1/NFR-4: dist is excluded from git, ESLint and jscpd while runtime files stay tracked', async () => {
     const gitignoreLines = readRepoText('.gitignore')
       .split(/\r?\n/)
       .map((line) => line.trim());
@@ -117,7 +220,7 @@ test.describe('Static Hugging Face Space deployment contract', () => {
     expect(jscpd.threshold).toBeLessThanOrEqual(5);
   });
 
-  test('FR-1/FR-2/FR-9/NFR-1: static shell uses relative URLs, exact CSP and contains no unsafe DOM/eval/logging/client secret', async () => {
+  test('FR-3/NFR-1/NFR-2: static shell uses relative URLs, exact CSP and contains no unsafe DOM/eval/logging/client secret', async () => {
     const indexHtml = readRepoText('index.html');
     expect(indexHtml).toMatch(/<html lang="de">/);
     const cspMatch = indexHtml.match(
@@ -198,10 +301,12 @@ test.describe('Static Hugging Face Space deployment contract', () => {
     }
   });
 
-  test('FR-17/NFR-1: service worker precaches every runtime file, bumps cache version and bypasses OAuth/inference requests', async () => {
+  test('FR-3/FR-9/NFR-1: service worker precaches every runtime file, pins cache version v5 and bypasses OAuth/inference requests', async () => {
     const swSource = readRepoText('sw.js');
     expect(swSource).toContain("const CACHE_VERSION = 'v5';");
     expect(swSource).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
+    expect(swSource).not.toContain("const CACHE_VERSION = 'v2';");
+    expect(swSource).not.toContain("const CACHE_VERSION = 'v3';");
 
     const precache = parsePrecacheUrls(swSource);
     const expected = runtimeFiles();
@@ -224,6 +329,12 @@ test.describe('Static Hugging Face Space deployment contract', () => {
         /huggingface\.co|\/oauth\/|chat\/completions/i.test(url),
       ),
     ).toBe(false);
+    const readme = readRepoText('README.md');
+    expect(readme).toMatch(/CACHE_VERSION/);
+    expect(readme).toContain("'v5'");
+    expect(readme).toMatch(/Schema v2/);
+    const agent = readRepoText('AGENT.md');
+    expect(agent).toContain('Service Worker Cache v5');
 
     // Only same-origin GET requests without AI endpoints are intercepted.
     expect(swSource).toMatch(/if\s*\(request\.method\s*!==\s*'GET'\)\s*\{[\s\S]*?return;/);

@@ -1,6 +1,7 @@
 // Dependency-free static file server for the smarterEat e2e tests.
 // Serves the repository's runtime files under the /smarter-eat/ subpath
-// (mirroring GitHub Pages) and never exposes tests, docs, or Node tooling.
+// (mirroring the HF static Space runtime allowlist) and never exposes tests,
+// docs, scripts, or Node tooling.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -85,7 +86,7 @@ const server = http.createServer((req, res) => {
 <html lang="de">
   <head><meta charset="utf-8"><title>smarterEat iframe wrapper</title></head>
   <body>
-    <iframe data-testid="app-frame" src="${MOUNT_PATH}" width="1200" height="900"></iframe>
+    <iframe data-testid="app-frame" title="smarterEat" src="${MOUNT_PATH}" width="1200" height="900"></iframe>
   </body>
 </html>`;
     const body = Buffer.from(wrapper, 'utf8');

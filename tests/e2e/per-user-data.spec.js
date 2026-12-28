@@ -1,12 +1,14 @@
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import {
+  FIXED_NOW,
   PROFILE_MALE,
   addManualTodayEntry,
   completeProfileGate,
   configureAi,
   gotoChatReady,
   installAiStub,
+  installClock,
   installDiagnostics,
   sendChatMessage,
   waitForChatMessages,
@@ -93,6 +95,7 @@ test.describe('Per-user local data, isolation and legacy cleanup', () => {
     stub.respondFixture('clarification.json');
 
     await setupTestAuth(page, { authenticated: false });
+    await installClock(page, FIXED_NOW);
     await page.goto('./');
     await expect(page.getByTestId('login-gate')).toBeVisible();
 
@@ -168,7 +171,7 @@ test.describe('Per-user local data, isolation and legacy cleanup', () => {
       username: 'nutzer-a',
       displayName: 'Nutzer A',
     });
-    await expect(page.getByTestId('profile-gate')).toHaveCount(0);
+    await expect(page.getByTestId('profile-gate')).toBeHidden();
     await expect(page.getByTestId('food-list')).toContainText('Apfel von A');
     await expect(page.getByTestId('food-list')).not.toContainText('Banane von B');
     await expect(page.getByTestId('intake')).toHaveText('90 kcal');

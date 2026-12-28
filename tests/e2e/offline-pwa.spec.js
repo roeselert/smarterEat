@@ -131,7 +131,15 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     expect(sw).not.toMatch(
       /https:\/\/(?:huggingface|router\.huggingface)\.co/,
     );
-    expect(readRepoText('README.md')).toMatch(/CACHE_VERSION|cache version|Cache-Version/i);
+    const readme = readRepoText('README.md');
+    expect(readme).toMatch(/CACHE_VERSION/);
+    expect(readme).toContain("'v5'");
+    expect(readme).not.toContain("aktuell 'v2'");
+    expect(readme).toMatch(/Schema v2/);
+    const agent = readRepoText('AGENT.md');
+    expect(agent).toMatch(/Service Worker Cache v5/);
+    expect(agent).not.toMatch(/Service Worker Cache v2/);
+    expect(agent).not.toMatch(/Service Worker Cache v3/);
 
     await ensureTestAuth(page);
     await installClock(page, FIXED_NOW);
@@ -146,6 +154,7 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     const stored = await getStoredCacheUrls(page);
     expect(stored.names).toContain(cacheName);
     expect(stored.names).not.toContain('smarter-eat-shell-v1');
+    expect(stored.names).not.toContain('smarter-eat-shell-v2');
     const cachedPaths = stored.entries[cacheName]
       .map((url) => new URL(url).pathname)
       .sort();
@@ -158,6 +167,61 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
       ),
     ).toBe(true);
     expect(await scanCachesForStrings(page, [TEST_ACCESS_TOKEN])).toEqual([]);
+  });
+
+  test('FR-9: activation installs the current v5 shell cache with complete precache and deletes previous shell caches', async ({
+    page,
+  }) => {
+    await ensureTestAuth(page);
+    await installClock(page, FIXED_NOW);
+    const cacheName = serviceWorkerCacheName();
+    expect(cacheName).toBe('smarter-eat-shell-v5');
+
+    // Seed caches on the origin before the app registers/activates the worker.
+    await page.goto('http://127.0.0.1:4173/smarter-eat/__cache-seed__');
+    const legacyUrl = 'http://127.0.0.1:4173/smarter-eat/legacy-cache-entry.txt';
+    const staleShellCaches = [
+      'smarter-eat-shell-v1',
+      'smarter-eat-shell-v2',
+      'smarter-eat-shell-v3',
+      'smarter-eat-shell-v4',
+    ];
+    const seededNames = await page.evaluate(
+      async ({ url, names }) => {
+        for (const name of [...names, 'other-app-cache']) {
+          const cache = await caches.open(name);
+          await cache.put(new Request(url), new Response(`legacy:${name}`));
+        }
+        return caches.keys();
+      },
+      { url: legacyUrl, names: staleShellCaches },
+    );
+    expect(seededNames).toEqual(
+      expect.arrayContaining([...staleShellCaches, 'other-app-cache']),
+    );
+
+    await page.goto('./');
+    await waitForServiceWorker(page);
+    await expect(page.getByTestId('pwa-status')).toHaveText(
+      'App ist offline verfügbar.',
+    );
+
+    const stored = await getStoredCacheUrls(page);
+    expect(stored.names).toContain(cacheName);
+    for (const staleName of staleShellCaches) {
+      expect(stored.names).not.toContain(staleName);
+    }
+    // Non-shell caches are untouched by the activate cleanup filter.
+    expect(stored.names).toContain('other-app-cache');
+    expect(stored.entries['other-app-cache']).toEqual([legacyUrl]);
+
+    const expectedPaths = parsePrecacheUrls()
+      .map((relative) => new URL(relative, page.url()).pathname)
+      .sort();
+    const cachedPaths = stored.entries[cacheName]
+      .map((url) => new URL(url).pathname)
+      .sort();
+    expect(cachedPaths).toEqual(expectedPaths);
   });
 
   test('FR-15/FR-2/NFR-4: after SW activation offline reload and local data/history/profile work', async ({

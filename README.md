@@ -5,7 +5,7 @@ colorFrom: green
 colorTo: blue
 sdk: static
 app_file: dist/index.html
-app_build_command: npm run build:space
+app_build_command: npm ci --include=dev && npm run check:space
 hf_oauth: true
 hf_oauth_expiration_minutes: 480
 hf_oauth_scopes:
@@ -34,9 +34,9 @@ smarterEat ist eine deutschsprachige, browser-only Progressive Web App (PWA) fü
 
 ## Lokale Auslieferung und Build
 
-Die App besteht aus reinen statischen Laufzeitdateien mit relativen URLs. Es gibt **keinen** Produktions-Bundler und keine Laufzeit-Abhängigkeiten (`dependencies` in `package.json` ist leer). `devDependencies` dienen ausschließlich Entwicklung, Tests, Linting und CI.
+Die App besteht aus reinen statischen Laufzeitdateien mit relativen URLs. Es gibt **keinen** Produktions-Bundler und keine Laufzeit-Abhängigkeiten (`dependencies` in `package.json` ist leer). `devDependencies` dienen ausschließlich Entwicklung, Tests, Linting und den lokalen Build-Gates.
 
-Für den Hugging Face Space kopiert `npm run build:space` (Node-Skript `scripts/build-space.js`, nur Node-Built-ins) **nur** die Laufzeitdateien in `dist/`:
+Für den Hugging Face Space kopiert `npm run build:space` (Node-Skript `scripts/build-space.js`, nur Node-Built-ins, exportierte Allowlist `RUNTIME_ENTRIES`) **nur** die Laufzeitdateien in `dist/`:
 
 - `index.html`
 - `manifest.webmanifest`
@@ -46,12 +46,22 @@ Für den Hugging Face Space kopiert `npm run build:space` (Node-Skript `scripts/
 - `src/`
 - `vendor/`
 
-`dist/` ist git-ignoriert sowie von ESLint/jscpd ausgeschlossen. Der Space verwendet `app_file: dist/index.html` und `app_build_command: npm run build:space`.
+`npm run verify:space` (`scripts/verify-space.js`, nur Node-Built-ins plus `./build-space.js`) prüft anschließend, dass `dist/` exakt dieses Laufzeit-Inventar enthält, keine Nicht-Laufzeit- oder verbotenen Einträge (z. B. `docs/`, `tests/`, `scripts/`, `README.md`, `AGENT.md`, `package.json`, `package-lock.json`, Markdown- oder Testdateien) besitzt und die Space-Frontmatter in dieser `README.md` gültig ist. Bei Verstößen gibt das Skript eine deutsche Fehlermeldung auf `stderr` aus und endet mit Exit-Code 1.
+
+`dist/` ist git-ignoriert sowie von ESLint/jscpd ausgeschlossen. Der Space verwendet `sdk: static`, `app_file: dist/index.html` und `app_build_command: npm ci --include=dev && npm run check:space`. Da Hugging Face statische Spaces relativ zum Verzeichnis der `app_file` ausliefert, ist ausschließlich `dist/` über die App-URL erreichbar; Nicht-Laufzeitdateien werden weder kopiert noch ausgeliefert und liefern 404. Das vollständige Repository bleibt im Space-Repository, und die Quellsichtbarkeit auf dem Hugging-Face-Hub bleibt unverändert (bei öffentlichem Space sind Quellen, Docs und Tests dort weiterhin sichtbar).
 
 Für lokale Entwicklung kann das Repository-Wurzelverzeichnis direkt mit einem beliebigen statischen HTTP-Server ausgeliefert werden, z. B.:
 
 ```bash
 python3 -m http.server 8080
+# im Browser öffnen: http://localhost:8080/
+```
+
+Für eine produktionsnahe lokale Vorschau dagegen `dist/` ausliefern, damit nur die Laufzeitdateien erreichbar sind:
+
+```bash
+npm run build:space
+python3 -m http.server 8080 --directory dist
 # im Browser öffnen: http://localhost:8080/
 ```
 
@@ -67,36 +77,45 @@ Die Testkonfigurationen und Tests liegen unter `tests/` (Tester-Eigentum). Die n
 Befehle (Node ≥ 20, empfohlen Node 22):
 
 ```bash
-npm ci
+npm ci --include=dev
 npm run lint          # ESLint (Flat Config, verbietet u. a. innerHTML/eval)
 npm run duplication   # jscpd in src/ (Schwelle ≤ 5 %)
 npm run build:space   # kopiert nur Laufzeitdateien nach dist/
+npm run verify:space  # prüft dist/-Inventar und Space-Frontmatter
 npm run test:unit     # Vitest Unit-Tests
-npm run test:e2e      # Playwright E2E-Tests
+npm run check:space   # fast HF-Build-Gate: lint + duplication + unit + build + verify
+npm run test:e2e      # Playwright E2E-Tests (nur lokal/Pre-Push, Chromium nötig)
 npm audit --omit=dev --audit-level=high
-npm run check         # lint + duplication + unit + e2e + audit (CI-Gate)
+npm run check         # vollständiges lokales Gate: check:space + e2e + audit
 ```
 
-CI (`.github/workflows/ci.yml`) führt diese Prüfungen auf Node 22 auf Push/PR aus. Zusätzlich sind CodeQL (`.github/workflows/codeql.yml`) und Dependabot (`.github/dependabot.yml`, npm + GitHub Actions) konfiguriert. Das Deployment erfolgt über den Hugging Face Space.
+Der Hugging Face Space baut mit `app_build_command: npm ci --include=dev && npm run check:space` und führt damit das schnelle Gate (`lint`, `duplication`, `test:unit`, `build:space`, `verify:space`) als maßgebliche Remote-Qualitätsinstanz aus. Schlägt ein Schritt fehl, schlägt der Space-Build fehl und es wird keine neue Build-Ausgabe veröffentlicht. Playwright-E2E und `npm audit` laufen bewusst nicht im HF-Build-Job, sondern im vollständigen lokalen Gate `npm run check` (manuell und über den Pre-Push-Hook).
+
+Remote-CodeQL-SAST und Dependabot-Abhängigkeitsaktualisierungen wurden entfernt und durch keinen anderen Remote-Dienst ersetzt. Lokale Kontrollen bleiben erhalten: ESLint inkl. Unsafe-DOM-/`eval`-Regeln, jscpd-Duplikationsschwelle, parametrisierte SQL-Abfragen, CSP in `index.html`, `npm audit --omit=dev --audit-level=high`, die eingecheckte `package-lock.json` sowie die Git-Hooks. Abhängigkeitsprüfungen (z. B. `npm audit`, `npm outdated`) und Lockfile-Aktualisierungen sind manuelle Maintainer-Aufgaben.
 
 ### Git-Hooks
 
-Optional kann der lokale Pre-Commit-Hook aktiviert werden:
+Lokale Git-Hooks sind optional und können aktiviert werden:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-Der Hook führt `npm run lint` und `npm run duplication` aus. Die CI bleibt die maßgebliche Qualitätsinstanz.
+- `.githooks/pre-commit` führt `npm run lint` und `npm run duplication` aus.
+- `.githooks/pre-push` führt `npm run check` (`check:space`, Playwright-E2E, Production-Audit) aus.
+
+Beide Hooks müssen ausführbar sein (`chmod +x`). Sie sind lokale Komfort-Gates und können umgangen werden (z. B. mit `--no-verify` oder ohne Hook-Konfiguration); das HF-Build-Gate `npm run check:space` bleibt die maßgebliche Remote-Qualitätsinstanz. Lokale E2E-Tests erfordern eine installierte Playwright-Chromium-Version; alternativ kann `npm run check` jederzeit manuell ausgeführt werden.
 
 ## Deployment auf einem statischen Hugging Face Space
 
 Die YAML-Frontmatter am Anfang dieser `README.md` konfiguriert den Space:
 
-- `sdk: static`, `app_file: dist/index.html`, `app_build_command: npm run build:space`
+- `sdk: static`, `app_file: dist/index.html`, `app_build_command: npm ci --include=dev && npm run check:space`
 - `hf_oauth: true`, `hf_oauth_expiration_minutes: 480`, `hf_oauth_scopes: [inference-api]`
 
-Der Space-Build führt `npm run build:space` aus und liefert ausschließlich `dist/` aus. Die App wird über die direkte statische URL `https://<subdomain>.static.hf.space/` geöffnet. Da die Seite auch in einem Hugging-Face-Space-iframe eingebettet sein kann, zeigt das Login-Gate dort keinen In-Frame-OAuth-Start, sondern einen Hinweis mit einem Link „In neuem Tab öffnen“ (`target="_blank"`, `rel="noopener"`) auf die direkte App-URL. Die Anmeldung funktioniert im direkten Tab per Same-Tab-Redirect zurück auf die App-Basis-URL.
+Das Repository wird direkt im Hugging Face Space Git-Repository entwickelt und betrieben. Ein Push auf das Space-Repository startet den Hugging Face Build-Job, der `npm ci --include=dev && npm run check:space` ausführt. Dieses schnelle Gate prüft Lint, Duplikate, Unit-Tests, den Build nach `dist/` und das Laufzeit-Inventar/Frontmatter (`verify:space`). Bei einem Fehler schlägt der Build fehl und es wird keine neue Build-Ausgabe veröffentlicht; der Build-Log ist der Release-Nachweis. Nach erfolgreichem Gate veröffentlicht der Space ausschließlich `dist/`. Da Hugging Face relativ zum Verzeichnis der `app_file` ausliefert, sind Nicht-Laufzeitpfade wie `/docs/...`, `/tests/...`, `/scripts/...`, `/README.md`, `/AGENT.md`, `/package.json`, `/package-lock.json` und `/.githooks/...` über die App-URL nicht erreichbar und liefern 404; Laufzeitdateien unter `/`, `/index.html`, `/src/...`, `/vendor/...`, `/styles/...`, `/icons/...`, `/sw.js` und `/manifest.webmanifest` liefern 200. Die Quellen (inklusive Docs und Tests) bleiben im Space-Repository und können bei öffentlichem Space auf dem Hugging-Face-Hub sichtbar sein.
+
+Die App wird über die direkte statische URL `https://<subdomain>.static.hf.space/` geöffnet. Da die Seite auch in einem Hugging-Face-Space-iframe eingebettet sein kann, zeigt das Login-Gate dort keinen In-Frame-OAuth-Start, sondern einen Hinweis mit einem Link „In neuem Tab öffnen“ (`target="_blank"`, `rel="noopener"`) auf die direkte App-URL. Die Anmeldung funktioniert im direkten Tab per Same-Tab-Redirect zurück auf die App-Basis-URL.
 
 Ablauf der Anmeldung:
 
@@ -142,6 +161,7 @@ Hinweis: Beim allerersten Besuch kann der Service Worker noch nicht offline dien
 - **Kein konfigurierbarer Token/URL mehr:** Die Einstellungen speichern nur das Modell; Basis-URL und Sitzungs-Token werden nicht in der Datenbank abgelegt. Rohe OAuth-Antworten oder Provider-Fehlerinhalte werden nie angezeigt oder geloggt.
 - **XSS-Schutz:** Alle Nutzer- und Provider-Texte werden über `textContent`/DOM-Knoten gerendert; `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval` und `new Function` sind per ESLint-Regeln untersagt. `index.html` enthält eine strikte CSP-Meta ohne Inline-Skripte/-Styles.
 - **SQL-Injektion:** Alle Laufzeitabfragen verwenden `$1..$n`-Platzhalter mit Parameter-Arrays über `local-store`; Schema-DDL und Migrationen bestehen aus statischen Konstanten.
+- **Lokale Sicherheits- und Qualitätskontrollen:** ESLint (Flat Config inkl. Verbote für `innerHTML`/`eval`/`new Function`), jscpd-Duplikationsschwelle in `src/`, CSP in `index.html`, parametrisierte SQL-Abfragen, `npm audit --omit=dev --audit-level=high`, die eingecheckte `package-lock.json` sowie die lokalen Git-Hooks bleiben aktiv. Remote-CodeQL-SAST und Dependabot wurden bewusst entfernt und durch keinen anderen Remote-Dienst ersetzt; `npm audit`, `npm outdated` und Lockfile-Pflege sind manuelle Maintainer-Aufgaben.
 - **Cache leeren / Chat-Verlauf löschen:** In den Einstellungen leert „Cache leeren und neu laden“ die App-Shell-Caches (Präfix `smarter-eat-shell-`) und lädt die App neu, ohne PGlite-/IndexedDB-Daten zu verändern. In der Heute-Ansicht löscht „Chat-Verlauf löschen“ nur die angezeigten Chat-Nachrichten (`chat_message`); Durchläufe, Vorschläge, Tages-Einträge, Profil und KI-Konfiguration bleiben erhalten.
 - **Sicherung und Wiederherstellung:** In den Einstellungen im Bereich „Daten“ kannst du alle lokal gespeicherten Daten als UTF-8-JSON-Sicherung exportieren und eine Sicherung wieder importieren. Die Sicherung enthält Profil, Tage, Essens- und Bewegungseinträge, Chat-Nachrichten, Chat-Durchläufe, Vorschläge, Vorschlagseinträge sowie das gespeicherte KI-Modell; API-Token, Basis-URL, Sitzungs-Token und interne `schema_migration`-Einträge werden nie exportiert. Ein Import ersetzt nach ausdrücklicher Bestätigung alle vorhandenen Nutzerdaten atomar in einer PGlite-Transaktion und lädt die App neu. Der Sitzungs-Token des angemeldeten Hugging-Face-Kontos ist nicht Teil der Sicherung und bleibt von Export und Import unberührt; auf einem anderen Gerät musst du dich nach dem Import erneut bei Hugging Face anmelden. Die Sicherungsdateien sind unverschlüsseltes JSON mit privaten Daten und sollten sicher aufbewahrt werden. Zum Zurücksetzen auf einen leeren Stand kann eine Sicherung ohne Profil importiert oder alternativ alle Browser-Website-Daten gelöscht werden; das Löschen der Website-Daten entfernt auch alle pro-Konto-Datenbanken.
 
@@ -164,6 +184,6 @@ Dateien liegen jeweils unter `src/smarter-eat/<bc>/{boundary,control,entity}/`. 
 
 ## Rollback / Betrieb
 
-Die App wird als statische Dateisammlung im Hugging Face Space (`dist/`) ausgeliefert; ein Rollback entspricht dem erneuten Deploy eines früheren Commits/Revision auf dem Space. Schema-Migrationen sind versioniert (v2); künftige Änderungen sollten additiv als neue Migrationsversion erfolgen. Ein Downgrade auf Schema v1 bzw. auf die alte `idb://smarter-eat`-Datenbank wird nicht unterstützt: Pro-Konto-Datenbanken werden nicht zurückmigriert, und die alte Datenbank wurde bestmöglich gelöscht bzw. wird nie geöffnet. Bei einem Rollback sollten Nutzer mit leerem Zustand rechnen; es existieren keine Serverdaten.
+Die App wird als statische Dateisammlung im Hugging Face Space (`dist/`) ausgeliefert. Ein Rollback erfolgt als Revert-Commit auf einen bekannt guten Stand im Space-Repository und Push in das Space-Repository; der HF-Build-Job führt erneut `npm ci --include=dev && npm run check:space` aus und veröffentlicht eine neue verifizierte `dist/`-Ausgabe. Schlägt das Gate fehl, bleibt die zuvor veröffentlichte Ausgabe bestehen. Vor einem Rollback kann der Build lokal mit `npm ci --include=dev && npm run check:space` und einer Vorschau von `dist/` (siehe oben) reproduziert werden. Schema-Migrationen sind versioniert (v2); künftige Änderungen sollten additiv als neue Migrationsversion erfolgen. Ein Downgrade auf Schema v1 bzw. auf die alte `idb://smarter-eat`-Datenbank wird nicht unterstützt: Pro-Konto-Datenbanken werden nicht zurückmigriert, und die alte Datenbank wurde bestmöglich gelöscht bzw. wird nie geöffnet. Bei einem Rollback sollten Nutzer mit leerem Zustand rechnen; es existieren keine Serverdaten.
 
 Bekannte Einschränkungen: Es gilt weiterhin eine einzelne PGlite-Verbindung / ein aktiver Tab pro Konto (gleichzeitige Schreibzugriffe mehrerer Tabs werden nicht unterstützt). Eine Anmeldung ist pro Tab erforderlich (`sessionStorage`); in einem iframe eingebettete Space-Ansichten leiten zum Öffnen in einem neuen Tab an. Es gibt keinen Refresh-Token-Flow; nach Ablauf (Space-Konfiguration 480 Minuten) ist eine erneute Anmeldung nötig.

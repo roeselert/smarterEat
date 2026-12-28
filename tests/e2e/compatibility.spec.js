@@ -21,7 +21,7 @@ import {
 } from '../helpers/repo.js';
 
 test.describe('Compatibility, localization and static deployment', () => {
-  test('NFR-6/NFR-7: runtime assets use relative URLs and CI/Pages workflows gate and deploy runtime files only', async ({
+  test('NFR-6/NFR-2/FR-3/FR-4: runtime assets use relative URLs and the HF Space pipeline isolates runtime files', async ({
     context,
   }) => {
     const runtimeFiles = [
@@ -58,31 +58,58 @@ test.describe('Compatibility, localization and static deployment', () => {
     expect(precache.length).toBeGreaterThan(10);
     expect(precache.every((entry) => entry.startsWith('./'))).toBe(true);
 
-    // GitHub Pages deployment workflow is replaced by the static HF Space
-    // build (FR-18/NFR-7); CI, CodeQL and Dependabot remain.
-    expect(repoFileExists('.github/workflows/pages.yml')).toBe(false);
+    // GitHub automation is removed; the HF Space build gate and local hooks
+    // form the pipeline contract (FR-1/FR-2/FR-4/FR-5).
+    expect(repoFileExists('.github')).toBe(false);
+    for (const removedPath of [
+      '.github/workflows/ci.yml',
+      '.github/workflows/codeql.yml',
+      '.github/dependabot.yml',
+      '.github/workflows/pages.yml',
+    ]) {
+      expect(repoFileExists(removedPath), removedPath).toBe(false);
+    }
     const buildSpace = readRepoText('scripts/build-space.js');
     expect(buildSpace).toContain("'index.html'");
     expect(buildSpace).toContain("'vendor'");
     expect(buildSpace).not.toMatch(/tests|docs|package\.json|package-lock\.json/);
+    expect(buildSpace).toContain('export const RUNTIME_ENTRIES = Object.freeze(');
     const packageJson = JSON.parse(readRepoText('package.json'));
     expect(packageJson.scripts['build:space']).toBe('node scripts/build-space.js');
-    const ci = readRepoText('.github/workflows/ci.yml');
-    expect(ci).toContain('node-version: 22');
-    expect(ci).toContain('npm run check');
-    expect(ci).toContain('npm audit --omit=dev --audit-level=high');
-    expect(repoFileExists('.github/workflows/codeql.yml')).toBe(true);
-    const codeql = readRepoText('.github/workflows/codeql.yml');
-    expect(codeql).toContain('github/codeql-action/init');
-    expect(codeql).toContain('github/codeql-action/analyze');
-    const dependabot = readRepoText('.github/dependabot.yml');
-    expect(dependabot).toContain('package-ecosystem: "npm"');
-    expect(dependabot).toContain('package-ecosystem: "github-actions"');
+    expect(packageJson.scripts['verify:space']).toBe('node scripts/verify-space.js');
+    expect(packageJson.scripts['check:space']).toBe(
+      'npm run lint && npm run duplication && npm run test:unit && npm run build:space && npm run verify:space',
+    );
+    expect(packageJson.scripts.check).toBe(
+      'npm run check:space && npm run test:e2e && npm audit --omit=dev --audit-level=high',
+    );
+    expect(packageJson.dependencies ?? {}).toEqual({});
+    const verifySpace = readRepoText('scripts/verify-space.js');
+    expect(verifySpace).toContain('export function verifySpace(');
+    const verifyImports = [
+      ...verifySpace.matchAll(/from\s+['"]([^'"]+)['"]/g),
+    ].map((match) => match[1]);
+    expect(verifyImports.sort()).toEqual(
+      ['./build-space.js', 'node:fs', 'node:path', 'node:url'].sort(),
+    );
     expect(readRepoText('.githooks/pre-commit')).toMatch(/lint/);
     expect(readRepoText('.githooks/pre-commit')).toMatch(/duplication/);
-    expect(readRepoText('README.md')).toMatch(/core\.hooksPath/);
+    const prePush = readRepoText('.githooks/pre-push');
+    expect(prePush).toContain('set -e');
+    expect(prePush).toContain('npm run check');
+    const readme = readRepoText('README.md');
+    expect(readme).toMatch(/core\.hooksPath/);
+    expect(readme).toContain('npm ci --include=dev && npm run check:space');
+    expect(readme).not.toMatch(/GitHub Actions|GitHub Pages|\.github\/workflows/);
+    const agent = readRepoText('AGENT.md');
+    expect(agent).toContain('verify:space');
+    expect(agent).not.toMatch(/GitHub Actions|GitHub Pages|\.github\/workflows/);
+    const arc42 = readRepoText('docs/arc42/arc42.md');
+    expect(arc42).toContain('verify:space');
+    expect(arc42).not.toMatch(/GitHub Actions|GitHub Pages|\.github\/workflows|_site/);
 
-    // The static test server mirrors Pages and never serves non-runtime files.
+    // The static test server mirrors the HF static Space runtime allowlist
+    // under /smarter-eat/ and never serves non-runtime files.
     const base = 'http://127.0.0.1:4173';
     const allowed = await context.request.get(`${base}/smarter-eat/index.html`);
     expect(allowed.status()).toBe(200);
@@ -91,9 +118,19 @@ test.describe('Compatibility, localization and static deployment', () => {
 
     const disallowed = [
       '/smarter-eat/package.json',
+      '/smarter-eat/package-lock.json',
+      '/smarter-eat/eslint.config.js',
+      '/smarter-eat/README.md',
+      '/smarter-eat/AGENT.md',
       '/smarter-eat/tests/static-server.mjs',
+      '/smarter-eat/tests/unit/space/verify-space.test.js',
       '/smarter-eat/docs/handoffs/smarter-eat-mvp/design.md',
       '/smarter-eat/docs/handoffs/hf-static-space/design.md',
+      '/smarter-eat/docs/handoffs/hf-native-pipeline/design.md',
+      '/smarter-eat/scripts/build-space.js',
+      '/smarter-eat/scripts/verify-space.js',
+      '/smarter-eat/.github/workflows/ci.yml',
+      '/smarter-eat/.githooks/pre-push',
       '/smarter-eat/%2e%2e/package.json',
       '/package.json',
       '/smarter-eat/node_modules/@playwright/test/package.json',

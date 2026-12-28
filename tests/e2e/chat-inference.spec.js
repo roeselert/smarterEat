@@ -50,6 +50,7 @@ test.describe('Inference session authorization, 401 expiry and error isolation',
       authenticated: false,
       oauthOptions: { accessToken: customToken },
     });
+    await installClock(page, FIXED_NOW);
     await page.goto('./');
     await expect(page.getByTestId('login-gate')).toBeVisible();
     await signInThroughUi(page);

@@ -163,6 +163,59 @@ describe('ChatTurn entity (FR-10, FR-12)', () => {
     expect(hydrated.assistantMessageId).toBeNull();
     expect(hydrated.canRetry()).toBe(false);
   });
+
+  it('accepts migration-v2 unauthorized rows, keeps null error kinds and rejects invalid kinds (FR-8)', () => {
+    expect(TURN_STATUSES).toEqual([
+      'pending',
+      'answered',
+      'failed',
+      'manual',
+      'dismissed',
+    ]);
+    const unavailable = new ChatTurn({
+      userMessageId: 1,
+      targetDate: '2026-05-15',
+      errorKind: null,
+    });
+    expect(unavailable.errorKind).toBeNull();
+    expect(unavailable.errorStatus).toBeNull();
+
+    const hydrated = ChatTurn.fromRow({
+      id: 7,
+      user_message_id: 11,
+      assistant_message_id: null,
+      target_date: '2026-05-14',
+      status: 'failed',
+      error_kind: 'unauthorized',
+      error_status: 401,
+      created_at: '2026-05-14T10:00:00.000Z',
+      updated_at: '2026-05-14T10:00:01.000Z',
+    });
+    expect(hydrated.id).toBe(7);
+    expect(hydrated.userMessageId).toBe(11);
+    expect(hydrated.assistantMessageId).toBeNull();
+    expect(hydrated.targetDate).toBe('2026-05-14');
+    expect(hydrated.status).toBe('failed');
+    expect(hydrated.errorKind).toBe('unauthorized');
+    expect(hydrated.errorStatus).toBe(401);
+    expect(hydrated.isFailed()).toBe(true);
+    expect(hydrated.isUnresolved()).toBe(true);
+    expect(hydrated.canRetry()).toBe(true);
+    expect(hydrated.createdAt).toBe('2026-05-14T10:00:00.000Z');
+    expect(hydrated.updatedAt).toBe('2026-05-14T10:00:01.000Z');
+    expect(Object.isFrozen(hydrated)).toBe(true);
+
+    const error = expectCode(
+      () =>
+        new ChatTurn({
+          userMessageId: 1,
+          targetDate: '2026-05-15',
+          errorKind: 'unauthorized_v2',
+        }),
+      'INFERENCE_INVALID_RESPONSE',
+    );
+    expect(error.message).toBe('Ungültiger Fehlertyp.');
+  });
 });
 
 describe('FoodProposal and ProposalItem entities (FR-11)', () => {

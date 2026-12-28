@@ -138,6 +138,7 @@ export function mountLoginGate(
 
   errorOutput.textContent = authErrorMessage(error);
   renderStatus();
+  container.append(section);
 
   return {
     element: section,

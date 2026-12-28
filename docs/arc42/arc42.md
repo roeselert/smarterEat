@@ -1,6 +1,6 @@
 # smarterEat — arc42 Architecture Documentation
 
-> Scope: the complete smarterEat browser-only Progressive Web App in this repository (`index.html`, `src/smarter-eat/**`, `sw.js`, `styles/**`, `vendor/pglite/**`, plus repository CI/deployment configuration).
+> Scope: the complete smarterEat browser-only Progressive Web App in this repository (`index.html`, `src/smarter-eat/**`, `sw.js`, `styles/**`, `vendor/pglite/**`, plus Hugging Face Space build/deployment configuration).
 > Baseline: current working tree.
 > Evidence convention: repository-relative paths and symbols (for example `src/smarter-eat/daily-log/control/day-log.js#createDayLog`). `Not evidenced in the repository.` marks required content that the repository does not support.
 > Existing documents (`README.md`, `AGENT.md`, `intent.md`, `docs/handoffs/smarter-eat-mvp/*.md`) are treated as claims checked against the current code, not as primary evidence.
@@ -29,15 +29,15 @@ Evidenced capabilities:
 | QG-2 | Offline-capable app shell and local operations | `sw.js` precaches runtime assets and serves same-origin GETs cache-first with navigation fallback; local views operate against PGlite (`sw.js`, `src/smarter-eat/app-shell/boundary/pwa-registration.js#registerServiceWorker`). |
 | QG-3 | User-data integrity under multi-step operations | Proposal confirmation and manual fallback save run inside database transactions (`src/smarter-eat/local-store/boundary/local-database.js#transaction`, `src/smarter-eat/chat-nutrition/control/chat-conversation.js#confirmProposal`, `#saveManualFallback`). |
 | QG-4 | Input safety and injection resistance | ESLint forbids unsafe DOM APIs and `eval`/`new Function`; all runtime SQL uses placeholder arrays; `index.html` sets a restrictive CSP meta tag (`eslint.config.js`, `src/smarter-eat/daily-log/control/day-log.js#ENTRY_SQL`, `index.html`). |
-| QG-5 | Maintainability through explicit structure and automated gates | Code is organized into business components under `src/smarter-eat/`, with BCE layers in the four domain components; repository scripts run lint, duplication, unit, e2e, and dependency audit (`src/smarter-eat/**`, `package.json#scripts`, `.github/workflows/ci.yml`). |
+| QG-5 | Maintainability through explicit structure and automated gates | Code is organized into business components under `src/smarter-eat/`, with BCE layers in the four domain components; the Hugging Face Space build gate (`npm ci --include=dev && npm run check:space`) runs lint, duplication, unit, build, and artifact/front-matter verification; local `npm run check` adds e2e and dependency audit (`src/smarter-eat/**`, `package.json#scripts`, `README.md`, `scripts/verify-space.js`). |
 
 ### 1.3 Stakeholders
 
 | Stakeholder role | Concern / interaction | Evidence |
 | --- | --- | --- |
 | Local user (calorie tracker) | Enters profile and food/movement data, reviews AI proposals, uses the app offline; expects data to stay local. | User-facing German UI in `src/smarter-eat/**/boundary/**`; `intent.md`; `AGENT.md` names role `User`. |
-| Maintainer / developer | Changes static runtime assets, schema migrations, inference integration, and quality gates. | `package.json`, `eslint.config.js`, `.jscpd.json`, `.githooks/pre-commit`, `src/smarter-eat/**`. |
-| Deployment operator (GitHub Actions / GitHub Pages) | Publishes the static runtime file set after checks pass. | `.github/workflows/pages.yml`, `.github/workflows/ci.yml`. |
+| Maintainer / developer | Changes static runtime assets, schema migrations, inference integration, and quality gates. | `package.json`, `eslint.config.js`, `.jscpd.json`, `.githooks/pre-commit`, `.githooks/pre-push`, `src/smarter-eat/**`. |
+| Deployment operator (Hugging Face static Space build Job) | Publishes the verified `dist/` runtime file set after the fast build gate passes. | `README.md` front matter, `package.json#scripts`, `scripts/build-space.js`, `scripts/verify-space.js`. |
 | External inference provider | Receives explicit chat completion POST requests containing model, messages, and bearer token. | `src/smarter-eat/chat-nutrition/boundary/inference-client.js#sendChatCompletion`; `src/smarter-eat/inference-settings/entity/inference-config.js`. |
 
 ## 2. Constraints
@@ -48,7 +48,7 @@ Evidenced capabilities:
 | C-2 | Browser-only, static hosting with relative URLs, compatible with root or subpath deployment. | Technical | `index.html` relative links; `manifest.webmanifest` uses `./`; `src/smarter-eat/app-shell/boundary/pwa-registration.js` registers `./sw.js` with scope `./`. | No server runtime or absolute-root asset paths; in-page routes only. |
 | C-3 | Local persistence exclusively through PGlite over IndexedDB (`idb://smarter-eat`). | Technical | `src/smarter-eat/app-shell/boundary/app-shell.js#startApp` passes `'idb://smarter-eat'`; `src/smarter-eat/local-store/boundary/pglite-loader.js`. | Data-model changes require versioned migrations in `migrations.js`; data lives in browser storage. |
 | C-4 | Vendored PGlite build pinned to `@electric-sql/pglite 0.6.4`, no runtime CDN. | Technical | `vendor/pglite/VERSION.txt`; `package.json` devDependency `"@electric-sql/pglite": "0.6.4"`; `pglite-loader.js` imports `vendor/pglite/index.js`. | Runtime files include all vendored WASM/data assets in `PRECACHE_URLS`. |
-| C-5 | Development/CI tooling requires Node.js `>=20`; CI uses Node 22. | Organizational / technical | `package.json#engines`; `.github/workflows/ci.yml` `node-version: 22`. | Build-independent runtime; tooling execution constrained to Node 20+. |
+| C-5 | Development/build tooling requires Node.js `>=20`; the Hugging Face Space build Job is assumed to run Node 22. | Organizational / technical | `package.json#engines`; `README.md` front matter `app_build_command`. | Build-independent runtime; tooling execution constrained to Node 20+; HF build environment assumption A1. |
 | C-6 | UI and model-facing messages are German-only. | Technical / convention | `index.html` `lang="de"`; `manifest.webmanifest` `"lang": "de"`; German labels and error messages in boundary modules. | User-facing text and prompts are authored in German; no localization layer exists. |
 | C-7 | Single local profile with fixed primary key `id = 1`. | Technical | `migrations.js#MIGRATION_1_STATEMENTS` `profile` table `CHECK (id = 1)`; `profile-management.js#saveProfile`. | No profile selection or multi-profile scoping exists. |
 | C-8 | Single PGlite connection / single active tab assumed; concurrent multi-tab writes not implemented. | Technical (observed limitation) | `app-shell.js#startApp` creates one PGlite instance and one `LocalDatabase` adapter; `README.md` records the single-tab assumption; no cross-tab coordination code exists. | Concurrent tabs may contend on the same IndexedDB-backed database; design does not coordinate them. |
@@ -67,7 +67,7 @@ smarterEat is a personal, single-user local calorie diary. The user maintains a 
 | --- | --- | --- |
 | User | Configures profile and inference settings, sends chat messages, reviews/confirms proposals or saves manual entries, browses/edits history. | `src/smarter-eat/profile/boundary/profile-form.js`, `src/smarter-eat/inference-settings/boundary/inference-settings-form.js`, `src/smarter-eat/chat-nutrition/boundary/chat-view.js`, `src/smarter-eat/daily-log/boundary/history-view.js`. |
 | Inference provider (OpenAI-compatible endpoint, default Hugging Face Router) | Receives `POST <baseUrl>/chat/completions` with model, messages, bearer token; returns chat completion content containing the JSON contract. | `src/smarter-eat/inference-settings/entity/inference-config.js#DEFAULT_BASE_URL`, `src/smarter-eat/chat-nutrition/boundary/inference-client.js#sendChatCompletion`. |
-| Static host (GitHub Pages in repository deployment workflow) | Serves runtime static files (`index.html`, `manifest.webmanifest`, `sw.js`, `styles/`, `icons/`, `src/`, `vendor/`). | `.github/workflows/pages.yml`; `index.html` relative URLs. |
+| Static host (Hugging Face static Space) | Serves only `dist/` (built from `index.html`, `manifest.webmanifest`, `sw.js`, `styles/`, `icons/`, `src/`, `vendor/`); non-runtime repository paths are not served and return 404. | `README.md` front matter (`app_file: dist/index.html`), `scripts/build-space.js`, `scripts/verify-space.js`, `index.html` relative URLs. |
 
 Scope statement:
 
@@ -81,7 +81,7 @@ flowchart LR
     User["User in browser"]
     App["smarterEat PWA"]
     AI["OpenAI-compatible inference provider"]
-    Host["Static file host (GitHub Pages)"]
+    Host["Hugging Face static Space (serves dist/ only)"]
 
     User -->|"uses German UI"| App
     Host -->|"serves static runtime files"| User
@@ -89,7 +89,7 @@ flowchart LR
     AI -->|"JSON content clarification or proposal"| App
 ```
 
-Evidence: `index.html`, `.github/workflows/pages.yml`, `src/smarter-eat/app-shell/boundary/app-shell.js`, `src/smarter-eat/chat-nutrition/boundary/inference-client.js`, `src/smarter-eat/inference-settings/entity/inference-config.js`.
+Evidence: `index.html`, `README.md` front matter, `scripts/build-space.js`, `scripts/verify-space.js`, `src/smarter-eat/app-shell/boundary/app-shell.js`, `src/smarter-eat/chat-nutrition/boundary/inference-client.js`, `src/smarter-eat/inference-settings/entity/inference-config.js`.
 
 ### 3.2 Technical Context
 
@@ -111,7 +111,7 @@ Evidence: `index.html`, `.github/workflows/pages.yml`, `src/smarter-eat/app-shel
 - **Historical stability:** the `day` table stores a profile snapshot and goal offset per date; Today refreshes its snapshot from the current profile, while past snapshots are only created and never refreshed (`migrations.js` `day` table; `day-log.js#refreshTodaySnapshot`, `#createPastDaySnapshot`).
 - **AI integration:** OpenAI-compatible chat completions with a strict JSON response schema (`clarification` or `proposal`) validated in `response-parser.js`; failed turns remain persisted with an error kind/status, and manual fallback/retry are explicit user actions (`chat-conversation.js`, `response-parser.js`, `inference-client.js`).
 - **Offline and security tactics:** cache-first service worker for same-origin GETs with explicit `CACHE_VERSION`; CSP meta; ESLint prohibitions on unsafe DOM and eval; parameterized SQL only (`sw.js`, `index.html`, `eslint.config.js`, `day-log.js#ENTRY_SQL`, `migrations.js`).
-- **Quality tactics:** automated lint, duplication check, Vitest unit tests with line coverage threshold, Playwright Chromium e2e tests, production dependency audit, CodeQL, and Dependabot (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`, `.github/dependabot.yml`, `tests/vitest.config.js`, `tests/playwright.config.js`).
+- **Quality tactics:** the Hugging Face Space build Job runs the fast gate `npm ci --include=dev && npm run check:space` (ESLint, jscpd duplication check, Vitest unit tests with line coverage threshold, `build:space`, and `verify:space`); the full local/pre-push gate `npm run check` adds Playwright Chromium e2e tests and `npm audit --omit=dev --audit-level=high` (`README.md`, `package.json#scripts`, `scripts/verify-space.js`, `.githooks/pre-push`, `tests/vitest.config.js`, `tests/playwright.config.js`). Remote CodeQL SAST and Dependabot dependency updates were removed and not replaced by another remote service; local lint, audit, lockfile, and manual dependency review remain.
 
 ## 5. Building Block View
 
@@ -327,34 +327,37 @@ Evidence: `src/smarter-eat/app-shell/boundary/pwa-registration.js#registerServic
 
 ## 7. Deployment View
 
-The repository contains no container, Compose, Kubernetes, Helm, or infrastructure-as-code definitions. Production deployment is defined by a GitHub Actions workflow that builds a static site directory and deploys it to GitHub Pages. All application execution occurs in the user's browser; there is no server-side runtime process to deploy.
+The repository contains no container, Compose, Kubernetes, Helm, or infrastructure-as-code definitions. Production deployment is defined by the root `README.md` YAML front matter for a Hugging Face static Space. The repository lives directly in the Space git repository; a push triggers the Space build Job, which runs `npm ci --include=dev && npm run check:space` and publishes only the verified `dist/` artifact on success. Because `app_file` is `dist/index.html` and the static Space serves relative to the `app_file` directory, only `dist/` is reachable at the app URL; non-runtime repository files are not served and return 404. The full repository remains in the Space repository and may be visible on the Hugging Face Hub for public Spaces. Local git hooks provide optional pre-commit and pre-push gates, while the Space build gate remains authoritative. All application execution occurs in the user's browser; there is no server-side runtime process to deploy. Remote CodeQL SAST and Dependabot dependency automation were removed and are not replaced by another remote service; local ESLint, parameterized SQL, CSP, `npm audit`, lockfile, and manual dependency review remain.
 
 ```mermaid
 flowchart LR
-    Repo["Repository runtime files"]
-    CI["GitHub Actions ci.yml / pages.yml"]
-    Site["_site static artifact"]
-    Pages["GitHub Pages"]
+    Repo["Space repository runtime sources + README front matter"]
+    Build["Hugging Face Space build Job: npm ci --include=dev && npm run check:space"]
+    Fast["Fast gate: lint, duplication, unit, build:space, verify:space"]
+    Site["Verified dist/ runtime artifact"]
+    Space["Hugging Face static Space (serves only dist/)"]
     Browser["User browser: PWA page and service worker"]
     IDB["IndexedDB via PGlite idb://smarter-eat"]
     AI["Configured inference endpoint"]
 
-    Repo --> CI
-    CI -->|"npm run check must pass"| Site
-    Site -->|"deploy-pages"| Pages
-    Pages -->|"static files over HTTPS"| Browser
+    Repo --> Build
+    Build --> Fast
+    Fast -->|"only if all checks pass"| Site
+    Site -->|"publish build output"| Space
+    Space -->|"static runtime files over HTTPS"| Browser
     Browser -->|"local SQL persistence"| IDB
     Browser -->|"POST baseUrl/chat/completions"| AI
 ```
 
-Evidence: `.github/workflows/pages.yml`, `.github/workflows/ci.yml`, `sw.js`, `src/smarter-eat/app-shell/boundary/app-shell.js`, `src/smarter-eat/local-store/boundary/local-database.js`.
+Evidence: `README.md` front matter, `package.json#scripts`, `scripts/build-space.js`, `scripts/verify-space.js`, `sw.js`, `src/smarter-eat/app-shell/boundary/app-shell.js`, `src/smarter-eat/local-store/boundary/local-database.js`.
 
 | Deployment element | Description | Evidence |
 | --- | --- | --- |
-| Static runtime artifact | `_site` contains only `index.html`, `manifest.webmanifest`, `sw.js`, `styles/`, `icons/`, `src/`, `vendor/`. | `.github/workflows/pages.yml` "Prepare static site" step. |
-| CI verification job | Node 22, `npm ci`, install Playwright Chromium, `npm run check`, production dependency audit; triggered on push and pull request. | `.github/workflows/ci.yml`. |
-| Pages workflow | Triggered on push to `main` or manual dispatch; runs checks, prepares `_site`, uploads artifact, deploys with `actions/deploy-pages@v4`. | `.github/workflows/pages.yml`. |
-| CodeQL / Dependabot | CodeQL analyzes JavaScript/TypeScript on push, pull request, and weekly schedule; Dependabot checks npm and GitHub Actions weekly. | `.github/workflows/codeql.yml`, `.github/dependabot.yml`. |
+| Static runtime artifact | `dist/` contains exactly the `RUNTIME_ENTRIES` allowlist: `index.html`, `manifest.webmanifest`, `sw.js`, `styles/`, `icons/`, `src/`, `vendor/` and their runtime files; non-runtime files are not copied. | `scripts/build-space.js#RUNTIME_ENTRIES`, `scripts/verify-space.js#verifySpace`. |
+| Hugging Face build gate | `app_build_command: npm ci --include=dev && npm run check:space` runs the fast gate (ESLint, jscpd, Vitest unit tests, `build:space`, `verify:space`) on Space updates; a failing check fails the build and prevents publishing new build output. | `README.md` front matter, `package.json#scripts`. |
+| Space front-matter / serving contract | `sdk: static`, `app_file: dist/index.html`, `hf_oauth: true`, `hf_oauth_expiration_minutes: 480`, `hf_oauth_scopes: [inference-api]`; HF serves relative to `dist/`, so non-runtime paths (`docs/`, `tests/`, `scripts/`, `README.md`, `AGENT.md`, `package.json`, etc.) are not reachable and return 404. Source visibility on the Hub is unchanged. | `README.md` front matter, `scripts/verify-space.js`, design handoff `docs/handoffs/hf-native-pipeline/design.md` (assumption A2). |
+| Local git hooks and full gate | `.githooks/pre-commit` runs `npm run lint` and `npm run duplication`; `.githooks/pre-push` runs `npm run check` (`check:space`, Playwright Chromium e2e, `npm audit --omit=dev --audit-level=high`); enabled via `git config core.hooksPath .githooks`; hooks are local/optional and bypassable, the HF fast gate remains authoritative. | `.githooks/pre-commit`, `.githooks/pre-push`, `package.json#scripts`, `README.md`. |
+| Removed remote security / dependency automation | Remote CodeQL SAST and Dependabot updates were removed and not replaced by another remote service; local controls remain: ESLint unsafe-DOM/eval rules, parameterized SQL review, CSP, `npm audit --omit=dev --audit-level=high`, committed `package-lock.json`, and manual `npm outdated`/dependency review. No workflow files remain. | `README.md`, `AGENT.md`, `eslint.config.js`, `index.html`, `package-lock.json`. |
 | Browser runtime | Loads static app, registers service worker at scope `./`, runs PGlite WASM, stores data in IndexedDB `idb://smarter-eat`. | `pwa-registration.js`, `pglite-loader.js`, `app-shell.js`. |
 | Local static test server | Test-only Node server serves runtime prefixes under `/smarter-eat/` with MIME types and `Service-Worker-Allowed` header for `sw.js`. | `tests/static-server.mjs`; `tests/playwright.config.js`. |
 
@@ -379,7 +382,7 @@ Configuration sources and operational endpoints:
 | Offline/PWA behavior | Service worker precaches a fixed runtime URL list, cache-first for same-origin GETs, navigation fallback to `index.html`; explicit `CACHE_VERSION`; online status indicator. | `sw.js`, `pwa-registration.js`, `README.md` cache policy (documented expectation). | app-shell, static runtime. |
 | Accessibility conventions | Semantic headings/labels, `role="status"`/`role="alert"`, `aria-live` chat messages, traffic light text labels in addition to color, German control labels. | `today-view.js`, `entry-form.js`, `chat-view.js`, `profile-form.js`, `inference-settings-form.js`, `history-view.js`. | All boundary views. |
 | Logging and observability | No application logging/metrics client is present in production source; user-facing status/error elements provide in-UI feedback only. | Absence of console/logger usage in `src/`; status elements in `app-shell.js`, `profile-form.js`, `chat-view.js`. | Not applicable beyond UI feedback. |
-| Quality gates and testing | ESLint flat config, jscpd threshold 5 in `src/`, Vitest node unit tests with V8 coverage threshold lines 80 for control/entity modules, Playwright Chromium e2e against `/smarter-eat/`, npm audit high-level, CodeQL, Dependabot. | `eslint.config.js`, `.jscpd.json`, `tests/vitest.config.js`, `tests/playwright.config.js`, `package.json#scripts`, `.github/**`. | Repository-wide. |
+| Quality gates and testing | ESLint flat config, jscpd threshold 5 in `src/`, Vitest node unit tests with V8 coverage threshold lines 80 for control/entity modules, Playwright Chromium e2e against `/smarter-eat/`, npm audit high-level. The HF Space build gate runs `npm ci --include=dev && npm run check:space` (lint, duplication, unit, build, verify); the local/pre-push full gate `npm run check` adds e2e and audit. Remote CodeQL SAST and Dependabot were removed and not replaced by another remote service. | `eslint.config.js`, `.jscpd.json`, `tests/vitest.config.js`, `tests/playwright.config.js`, `package.json#scripts`, `README.md`, `scripts/verify-space.js`, `.githooks/**`. | Repository-wide. |
 
 ## 9. Architecture Decisions
 
@@ -408,7 +411,7 @@ The repository contains no ADR directory or numbered decision records. The decis
 | Reliability | Transactional multi-step saves and idempotent migrations | `local-database.js`, `migrations.js`, `chat-conversation.js`; tests in `tests/unit/local-store/local-database.test.js` and `tests/e2e/data-integrity.spec.js`. |
 | Usability / accessibility | German UI, keyboard-friendly semantic controls, text-plus-color status | Boundary modules use labels/roles/text labels; `tests/e2e/accessibility.spec.js` and `tests/e2e/compatibility.spec.js` exist. |
 | Performance | Responsive local startup and mutations | `tests/e2e/performance.spec.js` asserts startup, DB init, and mutation thresholds; production code has no explicit performance mechanism beyond async DB access. |
-| Maintainability | BCE structure, lint/duplication/coverage gates | `eslint.config.js`, `.jscpd.json`, `tests/vitest.config.js`, `.github/workflows/ci.yml`. |
+| Maintainability | BCE structure, lint/duplication/coverage gates | `eslint.config.js`, `.jscpd.json`, `tests/vitest.config.js`, `package.json#scripts`, `scripts/verify-space.js`, `README.md` front matter. |
 | Portability / offline | Static subpath deploy and offline app shell | Relative URLs in `index.html`, `manifest.webmanifest`, `sw.js`, `pwa-registration.js`; `tests/static-server.mjs` serves under `/smarter-eat/`. |
 | Observability | Diagnostics in the field | Not evidenced in the repository beyond in-UI status/error messages; no logging or metrics client exists in `src/`. |
 
@@ -423,7 +426,7 @@ The repository contains no ADR directory or numbered decision records. The decis
 | QS-5 | Performance | Cold cache page load and local entry mutation. | Async PGlite load/migration, then Today view or profile gate; local mutations re-render. | Test asserts startup < 5 s, DB init/migrations < 3 s, mutation/history refresh < 1 s, UI responsive during pending AI request. | Tests assert thresholds in `tests/e2e/performance.spec.js`; no production performance code beyond async operations. |
 | QS-6 | Functional correctness | Profile and entries produce budget/traffic-light values. | Mifflin-St Jeor resting energy; budget = expenditure + goal offset; remaining = budget − intake; traffic thresholds by remaining. | Green when `5*remaining >= budget` and remaining >= 0; yellow when remaining >= 0 and below 20%; red when remaining < 0. | Production evidence: `profile.js`, `day.js`, `traffic-light.js`. Corroborating tests: `tests/unit/profile/profile.test.js`, `tests/unit/daily-log/day.test.js`. |
 | QS-7 | Availability of AI failure handling | Provider returns network error, non-2xx, timeout, or malformed JSON. | User message preserved; turn marked failed with error kind/status; UI shows German error, Retry, and manual fallback; no auto-retry. | Failed turn persists; manual save adds one entry and closes fallback; retry does not duplicate user message. | Production evidence: `chat-conversation.js`, `inference-client.js`, `chat-view.js`. Corroborating tests: `tests/unit/chat-nutrition/inference-client.test.js`, `tests/e2e/chat-fallback.spec.js`. |
-| QS-8 | Maintainability | Developer changes source or runtime assets. | Lint, duplication, unit, e2e, and audit gates run in CI; schema versions are additive; cache version must be bumped for asset changes. | `npm run check` script exists and CI invokes it on Node 22; coverage threshold lines 80 for control/entity; jscpd threshold 5. | Evidence: `package.json`, `.github/workflows/ci.yml`, `tests/vitest.config.js`, `.jscpd.json`. Verification figures from handoff reports are claims, not independently re-measured here. |
+| QS-8 | Maintainability | Developer changes source or runtime assets and pushes to the Space repository. | The HF Space build Job runs `npm ci --include=dev && npm run check:space` (lint, duplication, unit, build, verify) and fails publishing on any error; the local/pre-push `npm run check` adds Playwright e2e and production audit; schema versions are additive; cache version must be bumped for asset changes. | Fast gate runs without Playwright/audit in the HF build; full gate reachable via `npm run check`; failing fast gate exits non-zero; coverage threshold lines 80 for control/entity; jscpd threshold 5. | Evidence: `package.json`, `README.md` front matter, `.githooks/pre-push`, `tests/vitest.config.js`, `.jscpd.json`. Verification figures from handoff reports are claims, not independently re-measured here. |
 
 ## 11. Risks and Technical Debt
 
@@ -438,6 +441,9 @@ The repository contains no ADR directory or numbered decision records. The decis
 | RISK-7 | German error-message maps are duplicated across boundary modules. | Separate `ERROR_MESSAGES` maps in `profile-form.js`, `entry-form.js`, `manual-fallback-form.js`, `inference-settings-form.js`. | Error text can drift between views as new error codes are added. | Centralize error-code-to-message mapping or verify consistently via tests. |
 | RISK-8 | No repository-level architecture decision records for significant choices. | No `docs/adr` or equivalent; rationale is reconstructed from code/comments and handoff documents. | Decision context may be lost; future changes may inadvertently violate assumptions (single tab, snapshot semantics, cache policy). | Record ADRs for the decisions in Section 9 and link them from this document. |
 | RISK-9 | Hand-maintained SQL table/field constraints and entity validation must stay aligned. | Schema checks in `migrations.js` and entity validation in `profile.js`, `goal-offset.js`, `food-entry.js`, `inference-config.js`. | Divergence could cause unexpected DB errors or rejected saves. | Mix entity round-trip tests and migration tests; consider generated validation from shared limits. |
+| RISK-10 | Remote CodeQL SAST and Dependabot dependency automation were removed without a remote replacement. | `README.md`, `AGENT.md`, `docs/arc42/arc42.md`; no workflow configuration remains. | Vulnerabilities or stale dependencies may be detected later unless maintainers review manually. | Regular `npm audit --omit=dev --audit-level=high`, `npm outdated`, lockfile review, and manual dependency/security review before releases. |
+| RISK-11 | Full local gate (`npm run check`, Playwright e2e, audit) is only enforced by the optional pre-push hook/manual run; hooks are bypassable. | `.githooks/pre-push`, `README.md`; HF build runs only the fast gate `check:space`. | A developer without hooks or using `--no-verify` can push without local e2e/audit; the HF fast gate still blocks lint/duplication/unit/build/verify failures. | Configure `core.hooksPath .githooks` in developer clones, run `npm run check` manually before releases, and rely on the HF build log as release evidence. |
+| RISK-12 | Runtime-only serving depends on the Hugging Face static Space contract (`app_file` directory is served and repository root is not). | `README.md` front matter `sdk: static`, `app_file: dist/index.html`; `scripts/verify-space.js` guards these values. | If the host contract changed or `app_file` drifted, non-runtime repository paths could become reachable. | Keep front-matter verification in the HF fast gate, test `dist/` serving isolation, and run the deployed 404 smoke check after changes. |
 
 ## 12. Glossary
 
@@ -460,3 +466,6 @@ The repository contains no ADR directory or numbered decision records. The decis
 | GL-15 | Food proposal / proposal item | AI-proposed set of food/movement items awaiting user review; proposal status `pending`, `confirmed`, or `discarded`; each item has kind, description, kcal, and position. | `FoodProposal` in `food-proposal.js`, `ProposalItem` in `proposal-item.js`; tables `food_proposal`, `proposal_item`. |
 | GL-16 | Local date key | Calendar date in browser local timezone formatted `YYYY-MM-DD`, validated by round-trip date check and used as the day key. | `toLocalDateKey`, `isValidDateKey`, `compareDateKeys` in `src/smarter-eat/daily-log/control/local-date.js`; `day.day_date`. |
 | GL-17 | PWA / app shell service worker | Browser-registered `sw.js` that precaches runtime assets and serves same-origin GET requests cache-first with `index.html` navigation fallback. | `sw.js`; `registerServiceWorker` in `pwa-registration.js`; `manifest.webmanifest`. |
+| GL-18 | HF Space build gate (fast gate) | Hugging Face Space build Job command `npm ci --include=dev && npm run check:space` running lint, duplication, unit tests, `build:space`, and `verify:space`; failure prevents publishing new output. | `README.md` front matter `app_build_command`, `package.json#scripts`, `scripts/verify-space.js`. |
+| GL-19 | Runtime-only serving (`dist/`) | Static Space serving contract where `app_file: dist/index.html` makes only the built `dist/` runtime inventory reachable; non-runtime repository paths return 404 while source may remain visible on the Hub. | `README.md` front matter, `scripts/build-space.js#RUNTIME_ENTRIES`, `scripts/verify-space.js#verifySpace`. |
+| GL-20 | Local git hooks | Optional `.githooks/pre-commit` (lint + duplication) and `.githooks/pre-push` (`npm run check`) enabled via `git config core.hooksPath .githooks`; local and bypassable, not the authoritative remote gate. | `.githooks/pre-commit`, `.githooks/pre-push`, `README.md`. |
