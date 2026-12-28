@@ -110,9 +110,19 @@ async function createV1Database() {
   return { raw, adapter };
 }
 
-describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () => {
-  it('requires a PGliteClass and transaction callback', async () => {
+describe('local-store local-database and migrations (FR-3, FR-4, NFR-2, NFR-4, NFR-9)', () => {
+  it('requires a PGliteClass and an explicit non-empty dataDir (FR-3/FR-4)', async () => {
     await expect(createLocalDatabase({})).rejects.toThrow(TypeError);
+    await expect(createLocalDatabase({ PGliteClass: PGlite })).rejects.toThrow(TypeError);
+    await expect(
+      createLocalDatabase({ PGliteClass: PGlite, dataDir: '' }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      createLocalDatabase({ PGliteClass: PGlite, dataDir: '   ' }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      createLocalDatabase({ PGliteClass: PGlite, dataDir: null }),
+    ).rejects.toThrow(TypeError);
     const db = await createDb();
     try {
       await expect(db.transaction(null)).rejects.toThrow(TypeError);
@@ -121,12 +131,42 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
     }
   });
 
-  it('initializes schema v2 and seeds the default inference_config row', async () => {
+  it('never opens the legacy default dataDir when dataDir is omitted (FR-3/NFR-9)', async () => {
+    const opened = [];
+    class RecordingPGlite {
+      constructor(dataDir) {
+        opened.push(dataDir);
+        throw new Error('should not construct');
+      }
+    }
+    await expect(
+      createLocalDatabase({ PGliteClass: RecordingPGlite }),
+    ).rejects.toThrow(TypeError);
+    expect(opened).toEqual([]);
+
+    class RealProbe {
+      constructor(dataDir) {
+        opened.push(dataDir);
+        return new PGlite('memory://');
+      }
+    }
+    const dataDir = `idb://smarter-eat-user-${'a'.repeat(64)}`;
+    const db = await createLocalDatabase({ PGliteClass: RealProbe, dataDir });
+    try {
+      expect(opened).toEqual([dataDir]);
+      expect(dataDir.startsWith('idb://smarter-eat-user-')).toBe(true);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('initializes schema v2 and seeds the model-only inference_config row (FR-4/FR-11)', async () => {
     expect(SCHEMA_VERSION).toBe(2);
     expect(MIGRATIONS).toHaveLength(2);
     expect(Object.isFrozen(MIGRATIONS)).toBe(true);
     expect(Object.isFrozen(MIGRATIONS[1])).toBe(true);
     expect(Object.isFrozen(MIGRATIONS[1].statements)).toBe(true);
+    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2]);
     const db = await createDb();
     try {
       const migrationRows = await db.many('SELECT * FROM schema_migration ORDER BY version');
@@ -134,9 +174,8 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2]);
 
       const config = await db.one('SELECT * FROM inference_config WHERE id = $1', [1]);
-      expect(config.base_url).toBe('https://router.huggingface.co/v1');
-      expect(config.api_token).toBe('');
       expect(config.model).toBe('');
+      expect(Object.keys(config).sort()).toEqual(['id', 'model', 'updated_at']);
 
       const tables = await db.many(
         `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`,
@@ -163,12 +202,40 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
     }
   });
 
-  it('runs migrations idempotently without duplicate rows or data loss (FR-2/NFR-4)', async () => {
+  it('rejects legacy inference_config columns and accepts unauthorized turns (FR-4/FR-14)', async () => {
+    const db = await createDb();
+    try {
+      const columns = await db.many(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = 'inference_config'`,
+      );
+      expect(columns.map((row) => row.column_name).sort()).toEqual([
+        'id',
+        'model',
+        'updated_at',
+      ]);
+
+      const userMessage = await db.one(
+        `INSERT INTO chat_message (role, content) VALUES ('user', 'Hallo') RETURNING *`,
+      );
+      const turn = await db.one(
+        `INSERT INTO chat_turn (user_message_id, target_date, status, error_kind, error_status)
+         VALUES ($1, '2026-05-15', 'failed', 'unauthorized', 401) RETURNING *`,
+        [userMessage.id],
+      );
+      expect(turn.error_kind).toBe('unauthorized');
+      expect(Number(turn.error_status)).toBe(401);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('runs migrations idempotently without duplicate rows or data loss (FR-4/NFR-4)', async () => {
     const db = await createDb();
     try {
       await db.query(
         `INSERT INTO profile (id, sex, age_years, height_cm, weight_kg, goal_offset_kcal) VALUES (1, 'male', 30, 180, 80, NULL)`,
       );
+      await db.query(`UPDATE inference_config SET model = 'kept-model' WHERE id = 1`);
       await runMigrations(db);
       await runMigrations(db);
       const migrationRows = await db.many('SELECT * FROM schema_migration ORDER BY version');
@@ -176,6 +243,7 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2]);
       const configRows = await db.many('SELECT * FROM inference_config');
       expect(configRows).toHaveLength(1);
+      expect(configRows[0].model).toBe('kept-model');
       const profileRows = await db.many('SELECT * FROM profile');
       expect(profileRows).toHaveLength(1);
       expect(Number(profileRows[0].age_years)).toBe(30);

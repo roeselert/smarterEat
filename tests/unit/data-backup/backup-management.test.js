@@ -166,7 +166,6 @@ function baseBackup() {
         },
       ],
       inferenceConfig: {
-        baseUrl: 'https://router.huggingface.co/v1',
         model: 'test-model',
         updatedAt: '2026-05-14T08:30:00.000Z',
       },
@@ -192,7 +191,6 @@ function minimalBackup() {
       foodProposals: [],
       proposalItems: [],
       inferenceConfig: {
-        baseUrl: 'https://router.huggingface.co/v1',
         model: '',
         updatedAt: '2026-05-14T08:30:00.000Z',
       },
@@ -212,7 +210,7 @@ function nullableNumber(value) {
   return value === null || value === undefined ? null : Number(value);
 }
 
-async function seedBackup(db, backup, { token = '' } = {}) {
+async function seedBackup(db, backup) {
   const { data } = backup;
   await db.transaction(async (tx) => {
     if (data.profile) {
@@ -315,8 +313,8 @@ async function seedBackup(db, backup, { token = '' } = {}) {
       );
     }
     await tx.query(
-      'UPDATE inference_config SET base_url = $1, api_token = $2, model = $3, updated_at = $4 WHERE id = 1',
-      [data.inferenceConfig.baseUrl, token, data.inferenceConfig.model, data.inferenceConfig.updatedAt],
+      'UPDATE inference_config SET model = $1, updated_at = $2 WHERE id = 1',
+      [data.inferenceConfig.model, data.inferenceConfig.updatedAt],
     );
   });
 }
@@ -347,7 +345,7 @@ async function readSnapshot(db) {
     'SELECT id, proposal_id, kind, description, kcal, position FROM proposal_item ORDER BY proposal_id ASC, position ASC',
   );
   const configRow = await db.one(
-    'SELECT base_url, api_token, model, updated_at FROM inference_config WHERE id = 1',
+    'SELECT model, updated_at FROM inference_config WHERE id = 1',
   );
   const migrationRows = await db.many(
     'SELECT version FROM schema_migration ORDER BY version ASC',
@@ -428,16 +426,14 @@ async function readSnapshot(db) {
       position: Number(row.position),
     })),
     inferenceConfig: {
-      baseUrl: configRow.base_url,
       model: configRow.model,
       updatedAt: iso(configRow.updated_at),
-      apiToken: configRow.api_token,
     },
     schemaMigrations: migrationRows.map((row) => Number(row.version)),
   };
 }
 
-function expectedSnapshot(backup, { token = '', schemaMigrations = [1, 2] } = {}) {
+function expectedSnapshot(backup, { schemaMigrations = [1, 2] } = {}) {
   const { data } = backup;
   return {
     profile: data.profile ? { ...data.profile } : null,
@@ -452,7 +448,7 @@ function expectedSnapshot(backup, { token = '', schemaMigrations = [1, 2] } = {}
     proposalItems: [...data.proposalItems]
       .sort((a, b) => a.proposalId - b.proposalId || a.position - b.position)
       .map((row) => ({ ...row })),
-    inferenceConfig: { ...data.inferenceConfig, apiToken: token },
+    inferenceConfig: { ...data.inferenceConfig },
     schemaMigrations,
   };
 }
@@ -566,10 +562,9 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(() => createBackupManagement({})).toThrow(TypeError);
   });
 
-  it('exports the complete dataset in one read transaction, ordered, without token or schema_migration', async () => {
-    const token = 'hf_export_secret_token_should_never_leak';
+  it('exports the complete dataset in one read transaction, ordered, without legacy config or schema_migration', async () => {
     const backup = baseBackup();
-    await seedBackup(db, backup, { token });
+    await seedBackup(db, backup);
 
     const captured = [];
     const management = createBackupManagement({
@@ -594,9 +589,10 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(envelope.data.proposalItems.map((item) => item.id)).toEqual([601, 602, 603]);
 
     const serialized = JSON.stringify(envelope);
-    expect(serialized).not.toContain(token);
     expect(serialized).not.toContain('api_token');
     expect(serialized).not.toContain('apiToken');
+    expect(serialized).not.toContain('baseUrl');
+    expect(serialized).not.toContain('base_url');
     expect(serialized).not.toContain('schema_migration');
 
     expect(captured[0]).toBe('BEGIN TRANSACTION');
@@ -605,6 +601,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     for (const sql of selects) {
       expect(sql.toUpperCase()).toContain('SELECT');
       expect(sql).not.toMatch(/api_token/i);
+      expect(sql).not.toMatch(/base_url/i);
       expect(sql).not.toMatch(/schema_migration/i);
     }
     expect(selects.join('\n')).toMatch(/ORDER BY id ASC/);
@@ -629,10 +626,11 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(envelope.data.chatTurns).toEqual([]);
     expect(envelope.data.foodProposals).toEqual([]);
     expect(envelope.data.proposalItems).toEqual([]);
-    expect(envelope.data.inferenceConfig.baseUrl).toBe('https://router.huggingface.co/v1');
     expect(envelope.data.inferenceConfig.model).toBe('');
     expect(() => iso(envelope.data.inferenceConfig.updatedAt)).not.toThrow();
+    expect(Object.keys(envelope.data.inferenceConfig).sort()).toEqual(['model', 'updatedAt']);
     expect(envelope.data.inferenceConfig).not.toHaveProperty('apiToken');
+    expect(envelope.data.inferenceConfig).not.toHaveProperty('baseUrl');
     expect(() => validateBackupDocument(envelope, { schemaVersion: 2 })).not.toThrow();
   });
 
@@ -657,8 +655,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
   });
 
   it('prepareImport roundtrips exported JSON and rejects invalid JSON/version/data without DB access', async () => {
-    const token = 'token-prepare';
-    await seedBackup(db, baseBackup(), { token });
+    await seedBackup(db, baseBackup());
     const management = createBackupManagement({
       db,
       now: () => new Date(FIXED_NOW.getTime()),
@@ -717,10 +714,13 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       }
     }
     expect(await readSnapshot(db)).toEqual(before);
-    expect(before.inferenceConfig.apiToken).toBe(token);
+    expect(before.inferenceConfig).toEqual({
+      model: 'test-model',
+      updatedAt: '2026-05-14T08:30:00.000Z',
+    });
   });
 
-  it('replaces all existing user data atomically, preserves token, restores relations/ids/timestamps and keeps schema_migration', async () => {
+  it('replaces all existing user data atomically, restores relations/ids/timestamps and keeps schema_migration', async () => {
     const backupA = customBackup((backup) => {
       backup.data.profile = {
         ...backup.data.profile,
@@ -760,13 +760,11 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       backup.data.foodProposals = [];
       backup.data.proposalItems = [];
       backup.data.inferenceConfig = {
-        baseUrl: 'https://old.example.test/v1',
         model: 'old-model',
         updatedAt: '2026-05-15T08:00:00.000Z',
       };
     });
-    const token = 'token-A-stays';
-    await seedBackup(db, backupA, { token });
+    await seedBackup(db, backupA);
     const migrationsBefore = (await readSnapshot(db)).schemaMigrations;
     expect(migrationsBefore).toEqual([1, 2]);
 
@@ -774,7 +772,6 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       backup.data.profile.sex = 'female';
       backup.data.profile.ageYears = 40;
       backup.data.inferenceConfig = {
-        baseUrl: 'https://restored.example.test/v1',
         model: 'restored-model',
         updatedAt: '2026-05-15T09:45:00.000Z',
       };
@@ -787,13 +784,11 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     await expect(management.importData(prepared)).resolves.toBeUndefined();
 
     const after = await readSnapshot(db);
-    expect(after).toEqual(expectedSnapshot(backupB, { token }));
+    expect(after).toEqual(expectedSnapshot(backupB));
     expect(after.schemaMigrations).toEqual([1, 2]);
     expect(after.inferenceConfig).toEqual({
-      baseUrl: 'https://restored.example.test/v1',
       model: 'restored-model',
       updatedAt: '2026-05-15T09:45:00.000Z',
-      apiToken: token,
     });
     expect(JSON.stringify(after)).not.toContain('Alter Eintrag A');
     expect(JSON.stringify(after)).not.toContain('old-model');
@@ -806,10 +801,9 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(await readSnapshot(db)).toEqual(after);
   });
 
-  it('imports into a fresh install restoring baseUrl/model while keeping the token empty', async () => {
+  it('imports into a fresh install restoring the model', async () => {
     const backup = customBackup((document) => {
       document.data.inferenceConfig = {
-        baseUrl: 'https://fresh.example.test/v1',
         model: 'fresh-model',
         updatedAt: '2026-05-15T09:50:00.000Z',
       };
@@ -821,22 +815,16 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const prepared = management.prepareImport(JSON.stringify(backup));
     await management.importData(prepared);
 
-    expect(await readSnapshot(db)).toEqual(expectedSnapshot(backup, { token: '' }));
+    expect(await readSnapshot(db)).toEqual(expectedSnapshot(backup));
     const display = await providerConfiguration.getForDisplay();
-    expect(display).toEqual({
-      baseUrl: 'https://fresh.example.test/v1',
-      model: 'fresh-model',
-      hasToken: false,
-    });
-    expect((await providerConfiguration.getConfiguration()).isConfigured()).toBe(false);
+    expect(display).toEqual({ model: 'fresh-model' });
+    expect((await providerConfiguration.getConfiguration()).isConfigured()).toBe(true);
   });
 
-  it('imports a profile-less empty backup, clearing all user tables while preserving config and token', async () => {
-    const token = 'token-preserved-on-empty';
-    await seedBackup(db, baseBackup(), { token });
+  it('imports a profile-less empty backup, clearing all user tables while restoring imported config', async () => {
+    await seedBackup(db, baseBackup());
     const emptyBackup = minimalBackup();
     emptyBackup.data.inferenceConfig = {
-      baseUrl: 'https://empty.example.test/v1',
       model: 'empty-model',
       updatedAt: '2026-05-15T09:55:00.000Z',
     };
@@ -848,7 +836,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const prepared = management.prepareImport(JSON.stringify(emptyBackup));
     await management.importData(prepared);
 
-    expect(await readSnapshot(db)).toEqual(expectedSnapshot(emptyBackup, { token }));
+    expect(await readSnapshot(db)).toEqual(expectedSnapshot(emptyBackup));
 
     const exported = await management.exportData();
     expect(exported.data.profile).toBeNull();
@@ -860,20 +848,21 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(exported.data.foodProposals).toEqual([]);
     expect(exported.data.proposalItems).toEqual([]);
     expect(exported.data.inferenceConfig).toEqual(emptyBackup.data.inferenceConfig);
-    expect(JSON.stringify(exported)).not.toContain(token);
+    expect(JSON.stringify(exported)).not.toContain('apiToken');
+    expect(JSON.stringify(exported)).not.toContain('baseUrl');
     expect(JSON.stringify(exported)).not.toContain('schema_migration');
   });
 
-  it('preserves the currently stored token in all cases and ignores apiToken fields in backups', async () => {
+  it('replaces the stored model and ignores legacy apiToken/baseUrl fields in backups', async () => {
     const scenarios = [
-      { existingToken: 'token-existing', seed: true },
-      { existingToken: '', seed: false },
+      { seed: true },
+      { seed: false },
     ];
     for (const scenario of scenarios) {
       const localDb = scenario.seed ? db : await createTestDatabase();
       try {
         if (scenario.seed) {
-          await seedBackup(localDb, baseBackup(), { token: scenario.existingToken });
+          await seedBackup(localDb, baseBackup());
         }
         const crafted = customBackup((backup) => {
           backup.apiToken = 'evil-root-token';
@@ -885,16 +874,20 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
         const management = createBackupManagement({ db: localDb });
         const prepared = management.prepareImport(JSON.stringify(crafted));
         expect(JSON.stringify(prepared)).not.toContain('evil-');
+        expect(JSON.stringify(prepared)).not.toContain('new-endpoint.example.test');
         expect(prepared.data.inferenceConfig).not.toHaveProperty('apiToken');
+        expect(prepared.data.inferenceConfig).not.toHaveProperty('baseUrl');
         await management.importData(prepared);
 
         const snapshot = await readSnapshot(localDb);
-        expect(snapshot.inferenceConfig.apiToken).toBe(scenario.existingToken);
-        expect(snapshot.inferenceConfig.baseUrl).toBe(
-          'https://new-endpoint.example.test/v1',
-        );
-        expect(snapshot.inferenceConfig.model).toBe('new-model');
+        expect(snapshot.inferenceConfig).toEqual({
+          model: 'new-model',
+          updatedAt: '2026-05-14T08:30:00.000Z',
+        });
+        expect(snapshot.inferenceConfig).not.toHaveProperty('apiToken');
+        expect(snapshot.inferenceConfig).not.toHaveProperty('baseUrl');
         expect(JSON.stringify(snapshot)).not.toContain('evil-');
+        expect(JSON.stringify(snapshot)).not.toContain('new-endpoint.example.test');
         expect(snapshot.profile.sex).toBe('female');
       } finally {
         if (!scenario.seed) {
@@ -1011,18 +1004,13 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
         },
       ];
       document.data.inferenceConfig = {
-        baseUrl: 'https://seq.example.test/v1',
         model: 'seq-model',
         updatedAt: '2026-05-15T09:00:00.000Z',
       };
     });
 
     const providerConfiguration = createProviderConfiguration({ db });
-    await providerConfiguration.saveConfiguration({
-      baseUrl: 'https://seq.example.test/v1',
-      token: 'token-seq',
-      model: 'seq-model',
-    });
+    await providerConfiguration.saveConfiguration({ model: 'seq-model' });
     const management = createBackupManagement({ db });
     await management.importData(management.prepareImport(JSON.stringify(backup)));
 
@@ -1066,6 +1054,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
           });
         },
       },
+      accessTokenProvider: async () => 'test-session-token',
       now: () => new Date(FIXED_NOW.getTime()),
     });
     const state = await chat.sendMessage('Sequenzfrage');
@@ -1088,7 +1077,6 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       document.data.foodProposals = [];
       document.data.proposalItems = [];
       document.data.inferenceConfig = {
-        baseUrl: 'https://empty-seq.example.test/v1',
         model: 'empty-seq-model',
         updatedAt: '2026-05-15T09:00:00.000Z',
       };
@@ -1096,11 +1084,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const providerConfiguration = createProviderConfiguration({ db });
     const management = createBackupManagement({ db });
     await management.importData(management.prepareImport(JSON.stringify(backup)));
-    await providerConfiguration.saveConfiguration({
-      baseUrl: 'https://empty-seq.example.test/v1',
-      token: 'token-empty-seq',
-      model: 'empty-seq-model',
-    });
+    await providerConfiguration.saveConfiguration({ model: 'empty-seq-model' });
 
     const profileManagement = createProfileManagement({ db });
     const dayLog = createDayLog({
@@ -1130,6 +1114,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
           });
         },
       },
+      accessTokenProvider: async () => 'test-session-token',
       now: () => new Date(FIXED_NOW.getTime()),
     });
     const state = await chat.sendMessage('Erste Frage');
@@ -1144,15 +1129,13 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const backupA = customBackup((backup) => {
       backup.data.profile.sex = 'male';
       backup.data.inferenceConfig.model = 'model-A';
-      backup.data.inferenceConfig.baseUrl = 'https://a.example.test/v1';
     });
-    await seedBackup(db, backupA, { token });
+    await seedBackup(db, backupA);
     const before = await readSnapshot(db);
     const backupB = customBackup((backup) => {
       backup.data.profile.sex = 'female';
       backup.data.foodEntries[0].description = 'Backup B Eintrag';
       backup.data.inferenceConfig.model = 'model-B';
-      backup.data.inferenceConfig.baseUrl = 'https://b.example.test/v1';
     });
     const management = createBackupManagement({ db });
     const prepared = management.prepareImport(JSON.stringify(backupB));
@@ -1172,19 +1155,17 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       expect(error.message).not.toContain('DROP TABLE');
       expect(error.message).not.toContain(token);
       expect(await readSnapshot(db)).toEqual(before);
-      expect(before.inferenceConfig.apiToken).toBe(token);
+      expect(before.inferenceConfig.model).toBe('model-A');
       expect(before.schemaMigrations).toEqual([1, 2]);
     }
   });
 
   it('FR-3/NFR-2: awaits post-commit db.flush() once and resolves only after flush completes', async () => {
-    const token = 'token-flush-order';
-    await seedBackup(db, baseBackup(), { token });
+    await seedBackup(db, baseBackup());
     const backupB = customBackup((backup) => {
       backup.data.profile.sex = 'male';
       backup.data.profile.ageYears = 45;
       backup.data.inferenceConfig = {
-        baseUrl: 'https://flush-order.example.test/v1',
         model: 'flush-order-model',
         updatedAt: '2026-05-15T09:35:00.000Z',
       };
@@ -1234,19 +1215,18 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(failure).toBeNull();
 
     // The replace transaction is already committed in PGlite memory while flush is pending.
-    expect(await readSnapshot(db)).toEqual(expectedSnapshot(backupB, { token }));
+    expect(await readSnapshot(db)).toEqual(expectedSnapshot(backupB));
 
     gate.resolve();
     await importPromise;
     expect(resolved).toBe(true);
     expect(failure).toBeNull();
     expect(flushCalls).toBe(1);
-    expect(await readSnapshot(db)).toEqual(expectedSnapshot(backupB, { token }));
+    expect(await readSnapshot(db)).toEqual(expectedSnapshot(backupB));
   });
 
   it('FR-3/NFR-2: does not call flush when the replace transaction fails before commit', async () => {
-    const token = 'token-no-flush-on-rollback';
-    await seedBackup(db, baseBackup(), { token });
+    await seedBackup(db, baseBackup());
     const before = await readSnapshot(db);
     const backupB = customBackup((backup) => {
       backup.data.profile.sex = 'male';
@@ -1275,14 +1255,13 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
 
   it('FR-3/NFR-2: rejects BACKUP_FLUSH_FAILED on post-commit flush failure, keeps committed rows, leaks nothing and allows retry', async () => {
     const token = 'token-flush-failure-secret';
-    await seedBackup(db, baseBackup(), { token });
+    await seedBackup(db, baseBackup());
     const before = await readSnapshot(db);
     const backupB = customBackup((backup) => {
       backup.data.profile.sex = 'male';
       backup.data.profile.ageYears = 45;
       backup.data.foodEntries[0].description = 'Backup B nach Flush-Fehler';
       backup.data.inferenceConfig = {
-        baseUrl: 'https://flush-failure.example.test/v1',
         model: 'flush-failure-model',
         updatedAt: '2026-05-15T09:30:00.000Z',
       };
@@ -1313,7 +1292,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
 
     // No rollback: the committed transaction rows remain in PGlite memory.
     const afterFailure = await readSnapshot(db);
-    expect(afterFailure).toEqual(expectedSnapshot(backupB, { token }));
+    expect(afterFailure).toEqual(expectedSnapshot(backupB));
     expect(afterFailure).not.toEqual(before);
     expect(afterFailure.schemaMigrations).toEqual([1, 2]);
 
@@ -1323,12 +1302,11 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(flushCalls).toBe(2);
     const afterRetry = await readSnapshot(db);
     expect(afterRetry).toEqual(afterFailure);
-    expect(afterRetry.inferenceConfig.apiToken).toBe(token);
+    expect(afterRetry.inferenceConfig.model).toBe('flush-failure-model');
   });
 
   it('revalidates direct importData input, normalizes it and propagates validation errors without deleting data', async () => {
-    const token = 'token-direct';
-    await seedBackup(db, baseBackup(), { token });
+    await seedBackup(db, baseBackup());
     const before = await readSnapshot(db);
     const management = createBackupManagement({ db });
 
@@ -1343,18 +1321,56 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const nonNormalized = customBackup((document) => {
       document.exportedAt = '2026-05-15T12:00:00+02:00';
       document.data.profile.updatedAt = '2026-05-14T11:00:00+02:00';
-      document.data.inferenceConfig.baseUrl = '  https://normalized.example.test/v1///  ';
       document.data.inferenceConfig.model = '  normalized-model  ';
       document.data.inferenceConfig.updatedAt = '2026-05-14T10:30:00+02:00';
+      document.data.inferenceConfig.baseUrl = 'https://legacy.example.test/v1';
     });
     // Pass the raw non-frozen object (bypassing prepareImport).
     await management.importData(structuredClone(nonNormalized));
     const after = await readSnapshot(db);
-    expect(after.inferenceConfig.baseUrl).toBe('https://normalized.example.test/v1');
+    expect(after.inferenceConfig).not.toHaveProperty('baseUrl');
+    expect(after.inferenceConfig).not.toHaveProperty('apiToken');
     expect(after.inferenceConfig.model).toBe('normalized-model');
     expect(after.profile.updatedAt).toBe('2026-05-14T09:00:00.000Z');
     expect(after.inferenceConfig.updatedAt).toBe('2026-05-14T08:30:00.000Z');
-    expect(after.inferenceConfig.apiToken).toBe(token);
+  });
+
+  it('roundtrips an unauthorized failed turn with a model-only inference config (FR-4/FR-14/NFR-1)', async () => {
+    const backup = customBackup((document) => {
+      document.data.chatTurns[1].status = 'failed';
+      document.data.chatTurns[1].errorKind = 'unauthorized';
+      document.data.chatTurns[1].errorStatus = 401;
+      document.data.inferenceConfig = {
+        model: 'model-unauth',
+        updatedAt: '2026-05-15T09:00:00.000Z',
+      };
+    });
+    const management = createBackupManagement({ db });
+    const prepared = management.prepareImport(JSON.stringify(backup));
+    expect(prepared.data.chatTurns[1]).toMatchObject({
+      id: 402,
+      status: 'failed',
+      errorKind: 'unauthorized',
+      errorStatus: 401,
+    });
+    await management.importData(prepared);
+    const exported = await management.exportData();
+    expect(exported.data.chatTurns[1]).toMatchObject({
+      id: 402,
+      status: 'failed',
+      errorKind: 'unauthorized',
+      errorStatus: 401,
+    });
+    expect(exported.data.inferenceConfig).toEqual({
+      model: 'model-unauth',
+      updatedAt: '2026-05-15T09:00:00.000Z',
+    });
+    expect(Object.keys(exported.data.inferenceConfig).sort()).toEqual([
+      'model',
+      'updatedAt',
+    ]);
+    expect(JSON.stringify(exported)).not.toContain('apiToken');
+    expect(JSON.stringify(exported)).not.toContain('baseUrl');
   });
 
   it('honors a custom schemaVersion option for export and import', async () => {
@@ -1366,7 +1382,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       schemaVersion: 3,
       now: () => new Date(FIXED_NOW.getTime()),
     });
-    await seedBackup(db, backupV3, { token: 'token-v3' });
+    await seedBackup(db, backupV3);
     const exported = await managementV3.exportData();
     expect(exported.schemaVersion).toBe(3);
     expect(managementV3.prepareImport(JSON.stringify(exported))).toEqual(exported);

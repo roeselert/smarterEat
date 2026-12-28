@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test';
 import {
+  FIXED_CHAT_COMPLETIONS_URL,
   FIXED_NEXT_DAY,
+  TEST_AI_ACCESS_TOKEN,
   TEST_AI_MODEL,
-  TEST_AI_TOKEN,
-  aiBaseUrl,
   headerValue,
   installAiStub,
   navigate,
@@ -47,9 +47,14 @@ test.describe('AI chat flow and proposal review', () => {
 
     expect(stub.requests).toHaveLength(1);
     const first = stub.requests[0];
-    expect(first.url).toBe(`${aiBaseUrl(page)}/chat/completions`);
+    expect(first.url).toBe(FIXED_CHAT_COMPLETIONS_URL);
+    expect(first.url).toBe(
+      'https://router.huggingface.co/v1/chat/completions',
+    );
     expect(first.method).toBe('POST');
-    expect(headerValue(first, 'authorization')).toBe(`Bearer ${TEST_AI_TOKEN}`);
+    expect(headerValue(first, 'authorization')).toBe(
+      `Bearer ${TEST_AI_ACCESS_TOKEN}`,
+    );
     expect(headerValue(first, 'content-type')).toBe('application/json');
     expect(first.body.model).toBe(TEST_AI_MODEL);
     expect(first.body.stream).toBe(false);
@@ -61,7 +66,7 @@ test.describe('AI chat flow and proposal review', () => {
       role: 'user',
       content: 'Ich habe mittags etwas gegessen',
     });
-    expect(first.bodyText).not.toContain(TEST_AI_TOKEN);
+    expect(first.bodyText).not.toContain(TEST_AI_ACCESS_TOKEN);
 
     stub.respondFixture('proposal.json');
     await sendChatMessage(page, 'Ein Apfel');

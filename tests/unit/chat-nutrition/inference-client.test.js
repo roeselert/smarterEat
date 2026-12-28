@@ -3,12 +3,9 @@ import { createInferenceClient } from '../../../src/smarter-eat/chat-nutrition/b
 import { InferenceError } from '../../../src/smarter-eat/chat-nutrition/entity/inference-error.js';
 import { InferenceConfig } from '../../../src/smarter-eat/inference-settings/entity/inference-config.js';
 
-const CONFIG = new InferenceConfig({
-  baseUrl: 'https://ai.example.test/v1/',
-  apiToken: 'secret-token-xyz',
-  model: 'test-model',
-});
-
+const FIXED_URL = 'https://router.huggingface.co/v1/chat/completions';
+const ACCESS_TOKEN = 'hf_session_token_xyz';
+const CONFIG = new InferenceConfig({ model: 'test-model' });
 const MESSAGES = [
   { role: 'system', content: 'system prompt' },
   { role: 'user', content: 'Ich hatte einen Apfel.' },
@@ -26,13 +23,20 @@ function envelope(content) {
   return { choices: [{ message: { role: 'assistant', content } }] };
 }
 
+async function captureError(promise) {
+  return promise.then(
+    () => null,
+    (caught) => caught,
+  );
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-describe('inference-client (FR-10, FR-12, NFR-1)', () => {
-  it('sends an OpenAI-compatible POST request with headers, model, messages and stream:false', async () => {
+describe('inference-client (FR-12, FR-14, NFR-1, NFR-8)', () => {
+  it('sends the fixed URL POST with session bearer token, model, messages and stream:false', async () => {
     const calls = [];
     const fetchImpl = async (url, options) => {
       calls.push({ url, options });
@@ -43,14 +47,16 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
       config: CONFIG,
       messages: MESSAGES,
       isOnline: true,
+      accessToken: ACCESS_TOKEN,
     });
     expect(content).toBe('{"kind":"clarification","message":"Wie viel?","items":[]}');
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe('https://ai.example.test/v1/chat/completions');
+    expect(calls[0].url).toBe(FIXED_URL);
+    expect(calls[0].url).not.toContain(ACCESS_TOKEN);
     expect(calls[0].options.method).toBe('POST');
     expect(calls[0].options.headers).toEqual({
       'Content-Type': 'application/json',
-      Authorization: 'Bearer secret-token-xyz',
+      Authorization: `Bearer ${ACCESS_TOKEN}`,
     });
     expect(calls[0].options.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.parse(calls[0].options.body)).toEqual({
@@ -58,53 +64,119 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
       messages: MESSAGES,
       stream: false,
     });
-    expect(calls[0].url).not.toContain('secret-token-xyz');
+    expect(calls[0].options.body).not.toContain(ACCESS_TOKEN);
   });
 
-  it('supports request/chatCompletion/completeChat aliases', async () => {
-    const fetchImpl = async () => jsonResponse(envelope('ok'));
-    const client = createInferenceClient({ fetchImpl });
-    expect(await client.request({ config: CONFIG, messages: MESSAGES })).toBe('ok');
-    expect(await client.chatCompletion({ config: CONFIG, messages: MESSAGES })).toBe('ok');
-    expect(await client.completeChat({ config: CONFIG, messages: MESSAGES })).toBe('ok');
-  });
-
-  it('surfaces non-2xx as HTTP InferenceError with status and without raw payload/token', async () => {
-    const fetchImpl = async () => ({
-      ok: false,
-      status: 500,
-      json: async () => ({ error: 'SENSITIVE_PROVIDER_BODY secret-token-xyz' }),
-    });
-    const client = createInferenceClient({ fetchImpl });
-    const error = await client
-      .sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: true })
-      .then(
-        () => null,
-        (caught) => caught,
-      );
-    expect(error).toBeInstanceOf(InferenceError);
-    expect(error.kind).toBe('http');
-    expect(error.status).toBe(500);
-    expect(error.code).toBe('INFERENCE_HTTP');
-    expect(error.message).not.toContain('SENSITIVE_PROVIDER_BODY');
-    expect(error.message).not.toContain('secret-token-xyz');
-  });
-
-  it('maps fetch failures to network errors without leaking internals', async () => {
-    const fetchImpl = async () => {
-      throw new Error('boom secret-token-xyz network stack');
+  it('supports request/chatCompletion/completeChat aliases with the same contract', async () => {
+    const calls = [];
+    const fetchImpl = async (url, options) => {
+      calls.push({ url, options });
+      return jsonResponse(envelope('ok'));
     };
     const client = createInferenceClient({ fetchImpl });
-    const error = await client
-      .sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: true })
-      .then(
-        () => null,
-        (caught) => caught,
+    const payload = {
+      config: CONFIG,
+      messages: MESSAGES,
+      isOnline: true,
+      accessToken: ACCESS_TOKEN,
+    };
+    expect(await client.request(payload)).toBe('ok');
+    expect(await client.chatCompletion(payload)).toBe('ok');
+    expect(await client.completeChat(payload)).toBe('ok');
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(call.url).toBe(FIXED_URL);
+      expect(call.options.headers.Authorization).toBe(`Bearer ${ACCESS_TOKEN}`);
+    }
+  });
+
+  it('requires a non-empty session access token before calling fetch (FR-12/FR-14)', async () => {
+    let calls = 0;
+    const client = createInferenceClient({
+      fetchImpl: async () => {
+        calls += 1;
+        return jsonResponse(envelope('ok'));
+      },
+    });
+    for (const accessToken of [undefined, null, '', '   ', 42]) {
+      const error = await captureError(
+        client.sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: true, accessToken }),
       );
+      expect(error).toBeInstanceOf(InferenceError);
+      expect(error.kind).toBe('unauthorized');
+      expect(error.code).toBe('INFERENCE_UNAUTHORIZED');
+      expect(error.status).toBeNull();
+      expect(error.message).toBe('Deine Anmeldung ist abgelaufen. Bitte melde dich erneut an.');
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('maps HTTP 401 to unauthorized with status 401 and does not leak provider payload or token', async () => {
+    const fetchImpl = async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'SENSITIVE_PROVIDER_BODY ' + ACCESS_TOKEN }),
+    });
+    const client = createInferenceClient({ fetchImpl });
+    const error = await captureError(
+      client.sendChatCompletion({
+        config: CONFIG,
+        messages: MESSAGES,
+        isOnline: true,
+        accessToken: ACCESS_TOKEN,
+      }),
+    );
+    expect(error).toBeInstanceOf(InferenceError);
+    expect(error.kind).toBe('unauthorized');
+    expect(error.status).toBe(401);
+    expect(error.code).toBe('INFERENCE_UNAUTHORIZED');
+    expect(error.message).toBe('Deine Anmeldung ist abgelaufen. Bitte melde dich erneut an.');
+    expect(error.message).not.toContain('SENSITIVE_PROVIDER_BODY');
+    expect(error.message).not.toContain(ACCESS_TOKEN);
+  });
+
+  it('maps HTTP 403 and other non-2xx to generic http errors with status and no token leak', async () => {
+    for (const status of [403, 429, 500, 503]) {
+      const fetchImpl = async () => ({
+        ok: false,
+        status,
+        json: async () => ({ error: `SENSITIVE_PROVIDER_BODY ${ACCESS_TOKEN}` }),
+      });
+      const client = createInferenceClient({ fetchImpl });
+      const error = await captureError(
+        client.sendChatCompletion({
+          config: CONFIG,
+          messages: MESSAGES,
+          isOnline: true,
+          accessToken: ACCESS_TOKEN,
+        }),
+      );
+      expect(error).toBeInstanceOf(InferenceError);
+      expect(error.kind).toBe('http');
+      expect(error.status).toBe(status);
+      expect(error.code).toBe('INFERENCE_HTTP');
+      expect(error.message).not.toContain('SENSITIVE_PROVIDER_BODY');
+      expect(error.message).not.toContain(ACCESS_TOKEN);
+    }
+  });
+
+  it('maps fetch failures to network errors without leaking internals or token', async () => {
+    const fetchImpl = async () => {
+      throw new Error(`boom ${ACCESS_TOKEN} network stack`);
+    };
+    const client = createInferenceClient({ fetchImpl });
+    const error = await captureError(
+      client.sendChatCompletion({
+        config: CONFIG,
+        messages: MESSAGES,
+        isOnline: true,
+        accessToken: ACCESS_TOKEN,
+      }),
+    );
     expect(error).toBeInstanceOf(InferenceError);
     expect(error.kind).toBe('network');
     expect(error.code).toBe('INFERENCE_NETWORK');
-    expect(error.message).not.toContain('secret-token-xyz');
+    expect(error.message).not.toContain(ACCESS_TOKEN);
     expect(error.message).not.toContain('boom');
   });
 
@@ -116,12 +188,14 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
         return jsonResponse(envelope('ok'));
       },
     });
-    const error = await client
-      .sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: false })
-      .then(
-        () => null,
-        (caught) => caught,
-      );
+    const error = await captureError(
+      client.sendChatCompletion({
+        config: CONFIG,
+        messages: MESSAGES,
+        isOnline: false,
+        accessToken: ACCESS_TOKEN,
+      }),
+    );
     expect(error).toBeInstanceOf(InferenceError);
     expect(error.kind).toBe('offline');
     expect(error.code).toBe('INFERENCE_OFFLINE');
@@ -143,12 +217,13 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
           return jsonResponse(envelope('ok'));
         },
       });
-      const error = await client
-        .sendChatCompletion({ config: CONFIG, messages: MESSAGES })
-        .then(
-          () => null,
-          (caught) => caught,
-        );
+      const error = await captureError(
+        client.sendChatCompletion({
+          config: CONFIG,
+          messages: MESSAGES,
+          accessToken: ACCESS_TOKEN,
+        }),
+      );
       expect(error.kind).toBe('offline');
       expect(calls).toBe(0);
     } finally {
@@ -168,18 +243,16 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
         return jsonResponse(envelope('ok'));
       },
     });
-    const unconfigured = new InferenceConfig({
-      baseUrl: 'https://ai.example.test/v1',
-      model: '',
-      apiToken: '',
-    });
+    const unconfigured = new InferenceConfig({ model: '' });
     for (const config of [unconfigured, null]) {
-      const error = await client
-        .sendChatCompletion({ config, messages: MESSAGES, isOnline: true })
-        .then(
-          () => null,
-          (caught) => caught,
-        );
+      const error = await captureError(
+        client.sendChatCompletion({
+          config,
+          messages: MESSAGES,
+          isOnline: true,
+          accessToken: ACCESS_TOKEN,
+        }),
+      );
       expect(error).toBeInstanceOf(InferenceError);
       expect(error.kind).toBe('unconfigured');
       expect(error.code).toBe('INFERENCE_UNCONFIGURED');
@@ -201,19 +274,21 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
     ];
     for (const response of cases) {
       const client = createInferenceClient({ fetchImpl: async () => response });
-      const error = await client
-        .sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: true })
-        .then(
-          () => null,
-          (caught) => caught,
-        );
+      const error = await captureError(
+        client.sendChatCompletion({
+          config: CONFIG,
+          messages: MESSAGES,
+          isOnline: true,
+          accessToken: ACCESS_TOKEN,
+        }),
+      );
       expect(error, JSON.stringify(response)).toBeInstanceOf(InferenceError);
       expect(error.kind).toBe('invalid_response');
       expect(error.code).toBe('INFERENCE_INVALID_RESPONSE');
     }
   });
 
-  it('times out after exactly 30,000 ms and aborts the request (FR-10/NFR-3)', async () => {
+  it('times out after exactly 30,000 ms and aborts the request (FR-12/NFR-3)', async () => {
     vi.useFakeTimers();
     let signalSeen = null;
     const fetchImpl = (url, options) => {
@@ -223,7 +298,12 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
     const client = createInferenceClient({ fetchImpl, timeoutMs: 30000 });
     let settled = false;
     const resultPromise = client
-      .sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: true })
+      .sendChatCompletion({
+        config: CONFIG,
+        messages: MESSAGES,
+        isOnline: true,
+        accessToken: ACCESS_TOKEN,
+      })
       .then(
         (value) => ({ value }),
         (error) => ({ error }),
@@ -254,7 +334,12 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
     });
     const client = createInferenceClient({ fetchImpl, timeoutMs: 30000 });
     const resultPromise = client
-      .sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: true })
+      .sendChatCompletion({
+        config: CONFIG,
+        messages: MESSAGES,
+        isOnline: true,
+        accessToken: ACCESS_TOKEN,
+      })
       .then(
         (value) => ({ value }),
         (error) => ({ error }),
@@ -272,7 +357,12 @@ describe('inference-client (FR-10, FR-12, NFR-1)', () => {
       timeoutMs: 50,
     });
     const resultPromise = client
-      .sendChatCompletion({ config: CONFIG, messages: MESSAGES, isOnline: true })
+      .sendChatCompletion({
+        config: CONFIG,
+        messages: MESSAGES,
+        isOnline: true,
+        accessToken: ACCESS_TOKEN,
+      })
       .then(
         (value) => ({ value }),
         (error) => ({ error }),

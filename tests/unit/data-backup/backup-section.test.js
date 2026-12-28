@@ -5,9 +5,9 @@ import {
 } from '../../../src/smarter-eat/data-backup/boundary/backup-section.js';
 
 const TOKEN_NOTE =
-  'Der API-Token wird aus Sicherheitsgründen nicht exportiert. Beim Import bleibt der aktuell gespeicherte Token erhalten, während Basis-URL und Modell aus der Sicherung übernommen werden. Auf einem anderen Gerät musst du den Token in den Einstellungen erneut eingeben.';
+  'API-Token und Basis-URL werden in dieser App nicht gespeichert und sind nicht Teil der Sicherung. Die Sicherung enthält nur das gespeicherte KI-Modell; der Sitzungs-Token deines Hugging-Face-Kontos wird weder exportiert noch importiert. Auf einem anderen Gerät musst du dich erneut bei Hugging Face anmelden.';
 const CONFIRMATION_WARNING =
-  'Alle vorhandenen Daten werden durch die Sicherung ersetzt. Der aktuelle API-Token bleibt erhalten.';
+  'Alle vorhandenen Daten werden durch die Sicherung ersetzt. API-Token und Basis-URL sind nicht Teil der Sicherung; der Sitzungs-Token deines Hugging-Face-Kontos bleibt erhalten.';
 const EXPORT_STATUS = 'Sicherung wurde exportiert.';
 const IMPORT_STATUS = 'Daten importiert. Seite wird neu geladen …';
 const FALLBACK_ERROR = 'Der Vorgang ist fehlgeschlagen. Bitte versuche es erneut.';
@@ -229,7 +229,6 @@ function preparedEnvelope({ profile = true, counts = {} } = {}) {
       foodProposals: makeRows(foodProposals),
       proposalItems: makeRows(proposalItems),
       inferenceConfig: {
-        baseUrl: 'https://router.huggingface.co/v1',
         model: 'test-model',
         updatedAt: '2026-05-15T08:30:00.000Z',
       },
@@ -278,7 +277,7 @@ describe('data-backup boundary (FR-1, FR-2, FR-3, NFR-1, NFR-4)', () => {
     }
   });
 
-  it('mounts the German Daten section with labels, roles, token note and test hooks', async () => {
+  it('mounts the German Daten section with labels, roles, session-token note and test hooks', async () => {
     const fake = installFakeDocument();
     try {
       const container = createFakeElement('div');

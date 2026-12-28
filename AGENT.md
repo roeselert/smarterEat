@@ -10,7 +10,7 @@
 # System Kontext
 | System | Nutzung | Bemerkung |
 |---|---|---|
-| `Huggingface` | `Inference Provider` | `` |
+| `Huggingface` | `Inference Provider & OAuth Anmeldung` | `Fester Router https://router.huggingface.co/v1, OAuth PKCE Scope inference-api; Basis-URL und API-Token sind nicht konfigurierbar (nur Modell lokal)` |
 
 
 # Qualitätsszenarien / Änderungsszenarien
@@ -30,9 +30,10 @@
 # Deployment 
 | Technologie | Einsatzzweck | Erläuterung |
 |---|---|---|
-| `Github pages` | `Hosting` | `` |
-| `pglite` | `RDBMS` | `` |
-| `Browser` | `Runs PWA locally` | `` |
+| `Hugging Face Static Space` | `Hosting` | `Statische PWA; npm run build:space kopiert nur Laufzeitdateien nach dist/ (app_file dist/index.html); direkte URL https://<subdomain>.static.hf.space/` |
+| `Hugging Face OAuth` | `Anmeldung` | `Authorization Code + PKCE (S256), Scope inference-api, Token nur in sessionStorage, Login-Gate vor App/DB` |
+| `pglite` | `RDBMS` | `Lokale IndexedDB pro HF-Konto unter idb://smarter-eat-user-<sha256(sub)>; Legacy-DB idb://smarter-eat wird nicht geöffnet und bestmöglich gelöscht` |
+| `Browser` | `Runs PWA locally` | `Service Worker Cache v2; offline nur mit gültiger Sitzung im selben Tab` |
  
 ---
 

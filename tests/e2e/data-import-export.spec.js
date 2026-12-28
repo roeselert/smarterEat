@@ -1,18 +1,20 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import {
+  FIXED_CHAT_COMPLETIONS_URL,
+  FIXED_INFERENCE_URL,
   PROFILE_MALE,
+  TEST_ACCESS_TOKEN,
   TEST_AI_MODEL,
   addManualTodayEntry,
   addPastEntry,
-  aiBaseUrl,
   configureAi,
   getCspViolations,
   gotoChatReady,
+  headerValue,
   horizontalOverflow,
   installAiStub,
   installDiagnostics,
-  installExternalAiStub,
   navigate,
   openApp,
   openPastDay,
@@ -24,8 +26,8 @@ import {
   waitForChatMessages,
   waitForServiceWorker,
 } from '../helpers/app.js';
+import { AUTH_SESSION_KEY, dumpSessionStorage } from '../helpers/auth.js';
 import {
-  BACKUP_AI_BASE_URL,
   createProfilelessBackup,
   createValidBackup,
   downloadBackup,
@@ -36,9 +38,10 @@ import {
 import { readRepoText } from '../helpers/repo.js';
 
 const TOKEN_NOTE =
-  'Der API-Token wird aus Sicherheitsgründen nicht exportiert. Beim Import bleibt der aktuell gespeicherte Token erhalten, während Basis-URL und Modell aus der Sicherung übernommen werden. Auf einem anderen Gerät musst du den Token in den Einstellungen erneut eingeben.';
+  'API-Token und Basis-URL werden in dieser App nicht gespeichert und sind nicht Teil der Sicherung. Die Sicherung enthält nur das gespeicherte KI-Modell; der Sitzungs-Token deines Hugging-Face-Kontos wird weder exportiert noch importiert. Auf einem anderen Gerät musst du dich erneut bei Hugging Face anmelden.';
 const CONFIRMATION_WARNING =
-  'Alle vorhandenen Daten werden durch die Sicherung ersetzt. Der aktuelle API-Token bleibt erhalten.';
+  'Alle vorhandenen Daten werden durch die Sicherung ersetzt. API-Token und Basis-URL sind nicht Teil der Sicherung; der Sitzungs-Token deines Hugging-Face-Kontos bleibt erhalten.';
+const ALLOWED_SESSION_KEYS = [AUTH_SESSION_KEY];
 const EXPORT_STATUS = 'Sicherung wurde exportiert.';
 const FULL_BACKUP_SUMMARY =
   'Profil: vorhanden · Tage: 2 · Essenseinträge: 2 · Bewegungseinträge: 1 · Chat-Nachrichten: 4 · Chat-Durchläufe: 2 · Vorschläge: 1 · Vorschlagseinträge: 2';
@@ -87,19 +90,43 @@ async function openDataSection(page) {
 }
 
 async function setupDeviceWithAi(page, options = {}) {
-  const { baseUrl, token = 'token-A', model = 'model-A', navigateToSettings = true } = options;
+  const { model = 'model-A', navigateToSettings = true } = options;
   await startAppWithProfile(page, PROFILE_MALE);
   await addManualTodayEntry(page, {
     kind: 'food',
     description: 'Alt Apfel',
     kcal: 111,
   });
-  if (navigateToSettings) {
-    await openSettings(page);
-    await configureAi(page, { baseUrl, token, model, navigateToSettings: false });
-  } else {
-    await configureAi(page, { baseUrl, token, model, navigateToSettings: true });
-  }
+  await configureAi(page, { model, navigateToSettings });
+}
+
+async function expectModelSettings(page, { model, configured = true }) {
+  await expect(page.getByTestId('inference-fixed-url')).toHaveText(
+    FIXED_INFERENCE_URL,
+  );
+  await expect(page.getByTestId('inference-model')).toHaveValue(model);
+  await expect(page.getByTestId('inference-status')).toHaveText(
+    configured ? 'KI ist konfiguriert.' : 'KI ist nicht konfiguriert.',
+  );
+  await expect(page.getByTestId('inference-base-url')).toHaveCount(0);
+  await expect(page.getByTestId('inference-token')).toHaveCount(0);
+  await expect(page.getByTestId('inference-clear-token')).toHaveCount(0);
+}
+
+async function expectSessionTokenIsolated(page, diagnostics, token = TEST_ACCESS_TOKEN) {
+  const sessionEntries = await dumpSessionStorage(page);
+  const leakingKeys = Object.entries(sessionEntries)
+    .filter(([, value]) => String(value).includes(token))
+    .map(([key]) => key);
+  expect(leakingKeys).toEqual([AUTH_SESSION_KEY]);
+  expect(await tokenLeakReport(page, token, { allowedSessionKeys: ALLOWED_SESSION_KEYS })).toEqual({
+    dom: false,
+    text: false,
+    storage: false,
+    cookie: false,
+    cacheLeaks: [],
+  });
+  expect(diagnostics.consoleText()).not.toContain(token);
 }
 
 async function selectValidBackup(page, backup, name = 'backup.json') {
@@ -236,13 +263,20 @@ test.describe('Daten exportieren und importieren', () => {
     ]) {
       expect(result.json.data[key]).toEqual([]);
     }
-    expect(result.json.data.inferenceConfig.baseUrl).toBe(
-      'https://router.huggingface.co/v1',
-    );
-    expect(result.json.data.inferenceConfig.model).toBe('');
+    expect(result.json.data.inferenceConfig).toEqual({
+      model: '',
+      updatedAt: expect.any(String),
+    });
+    expect(Object.keys(result.json.data.inferenceConfig).sort()).toEqual([
+      'model',
+      'updatedAt',
+    ]);
     expectIsoTimestamp(result.json.data.inferenceConfig.updatedAt);
+    expect(result.text).not.toContain('baseUrl');
+    expect(result.text).not.toContain('base_url');
     expect(result.text).not.toContain('api_token');
     expect(result.text).not.toContain('apiToken');
+    expect(result.text).not.toContain(TEST_ACCESS_TOKEN);
     expect(result.text).not.toContain('schema_migration');
 
     await expect(page.getByTestId('data-export-status')).toHaveText(EXPORT_STATUS);
@@ -304,7 +338,6 @@ test.describe('Daten exportieren und importieren', () => {
   test('FR-1/FR-4/NFR-1/NFR-5: export contains complete ordered data, correct envelope contract, no token and no network', async ({
     page,
   }) => {
-    const token = 'hf_export_e2e_secret_98765';
     const diagnostics = await installDiagnostics(page);
     const stub = await installAiStub(page);
     stub.respondFixture('proposal.json');
@@ -325,13 +358,7 @@ test.describe('Daten exportieren und importieren', () => {
     await addPastEntry(page, { kind: 'food', description: 'Suppe', kcal: 320 });
 
     await openSettings(page);
-    await page.getByTestId('inference-base-url').fill(aiBaseUrl(page));
-    await page.getByTestId('inference-token').fill(token);
-    await page.getByTestId('inference-model').fill(TEST_AI_MODEL);
-    await page.getByTestId('inference-save').click();
-    await expect(page.getByTestId('inference-status')).toHaveText(
-      'Gespeichert. KI ist konfiguriert.',
-    );
+    await configureAi(page, { model: TEST_AI_MODEL, navigateToSettings: false });
 
     await navigate(page, 'today');
     await gotoChatReady(page);
@@ -537,17 +564,17 @@ test.describe('Daten exportieren und importieren', () => {
     expect(data.proposalItems).toEqual(orderedItems);
 
     expect(data.inferenceConfig).toEqual({
-      baseUrl: aiBaseUrl(page),
       model: TEST_AI_MODEL,
       updatedAt: expect.any(String),
     });
     expect(Object.keys(data.inferenceConfig).sort()).toEqual([
-      'baseUrl',
       'model',
       'updatedAt',
     ]);
     expectIsoTimestamp(data.inferenceConfig.updatedAt);
-    expect(result.text).not.toContain(token);
+    expect(result.text).not.toContain(TEST_ACCESS_TOKEN);
+    expect(result.text).not.toContain('baseUrl');
+    expect(result.text).not.toContain('base_url');
     expect(result.text).not.toContain('api_token');
     expect(result.text).not.toContain('apiToken');
     expect(result.text).not.toContain('schema_migration');
@@ -556,15 +583,10 @@ test.describe('Daten exportieren und importieren', () => {
     await expect(page.getByTestId('data-export-error')).toHaveText('');
     expect(diagnostics.requests.length).toBe(requestsBefore);
     expect(dialogs).toBe(0);
-    assertOnlyAppOriginRequests(diagnostics, new URL(page.url()).origin);
-    expect(await tokenLeakReport(page, token)).toEqual({
-      dom: false,
-      text: false,
-      storage: false,
-      cookie: false,
-      cacheLeaks: [],
-    });
-    expect(diagnostics.consoleText()).not.toContain(token);
+    assertOnlyAppOriginRequests(diagnostics, new URL(page.url()).origin, [
+      'https://router.huggingface.co',
+    ]);
+    await expectSessionTokenIsolated(page, diagnostics);
     expect(diagnostics.pageErrors).toEqual([]);
     expect(await getCspViolations(page)).toEqual([]);
   });
@@ -578,7 +600,7 @@ test.describe('Daten exportieren und importieren', () => {
       dialogs += 1;
       await dialog.dismiss();
     });
-    await setupDeviceWithAi(page, { token: 'token-A', model: 'model-A' });
+    await setupDeviceWithAi(page, { model: 'model-A' });
     const backup = createValidBackup();
     await page.evaluate(() => {
       window.__importNoReload = 'alive';
@@ -628,7 +650,7 @@ test.describe('Daten exportieren und importieren', () => {
     expect(diagnostics.pageErrors).toEqual([]);
   });
 
-  test('FR-3/NFR-2/NFR-4/NFR-5: confirming replaces all data, preserves token, reloads and restores all views and IDs', async ({
+  test('FR-3/NFR-2/NFR-4/NFR-5: confirming replaces all data, reloads and restores all views and IDs', async ({
     page,
   }) => {
     const diagnostics = await installDiagnostics(page);
@@ -637,7 +659,7 @@ test.describe('Daten exportieren und importieren', () => {
       dialogs += 1;
       await dialog.dismiss();
     });
-    await setupDeviceWithAi(page, { token: 'token-A', model: 'model-A' });
+    await setupDeviceWithAi(page, { model: 'model-A' });
     const backup = createValidBackup();
     await selectValidBackup(page, backup, 'backup-b.json');
 
@@ -713,16 +735,9 @@ test.describe('Daten exportieren und importieren', () => {
     await expect(page.getByTestId('profile-goal-offset')).toHaveValue('-200');
     await expect(page.getByTestId('profile-bmr')).toHaveText('Grundumsatz: 1320 kcal');
 
-    // Inference config baseUrl/model restored, token A preserved.
+    // Model-only inference config restored from backup B.
     await openSettings(page);
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(BACKUP_AI_BASE_URL);
-    await expect(page.getByTestId('inference-model')).toHaveValue('backup-model');
-    await expect(page.getByTestId('inference-token')).toHaveValue('');
-    await expect(page.getByTestId('inference-token')).toHaveAttribute(
-      'placeholder',
-      'Token gespeichert – leer lassen zum Beibehalten',
-    );
-    await expect(page.getByTestId('inference-status')).toHaveText('KI ist konfiguriert.');
+    await expectModelSettings(page, { model: 'backup-model' });
     await expect(page.getByTestId('data-token-note')).toHaveText(TOKEN_NOTE);
 
     // New rows after reload receive IDs above imported maxima (sequence reset);
@@ -741,22 +756,14 @@ test.describe('Daten exportieren und importieren', () => {
 
     expect(dialogs).toBe(0);
     expect(diagnostics.pageErrors).toEqual([]);
-    expect(diagnostics.consoleText()).not.toContain('token-A');
-    expect(await tokenLeakReport(page, 'token-A')).toEqual({
-      dom: false,
-      text: false,
-      storage: false,
-      cookie: false,
-      cacheLeaks: [],
-    });
+    await expectSessionTokenIsolated(page, diagnostics);
   });
 
-  test('FR-3/NFR-1: token preservation and token-free portability across three browser contexts', async ({
+  test('FR-3/NFR-1: model-only backup portability and session-token isolation across three browser contexts', async ({
     page,
     browser,
     baseURL,
   }) => {
-    const tokenA = 'token-A-cross-device-secret';
     const diagnosticsA = await installDiagnostics(page);
     await startAppWithProfile(page, PROFILE_MALE);
     await addManualTodayEntry(page, {
@@ -766,34 +773,27 @@ test.describe('Daten exportieren und importieren', () => {
     });
     await openSettings(page);
     await configureAi(page, {
-      baseUrl: BACKUP_AI_BASE_URL,
-      token: tokenA,
       model: 'model-A',
       navigateToSettings: false,
     });
     await expect(page.getByTestId('data-section')).toBeVisible();
     const exported = await downloadBackup(page);
-    expect(exported.text).not.toContain(tokenA);
+    expect(exported.text).not.toContain(TEST_ACCESS_TOKEN);
     expect(exported.text).not.toContain('api_token');
+    expect(exported.text).not.toContain('apiToken');
+    expect(exported.text).not.toContain('baseUrl');
+    expect(exported.text).not.toContain('base_url');
     expect(exported.json.data.inferenceConfig).toEqual({
-      baseUrl: BACKUP_AI_BASE_URL,
       model: 'model-A',
       updatedAt: expect.any(String),
     });
     expect(exported.json.data.foodEntries.map((entry) => entry.description)).toContain(
       'Geraet A Eintrag',
     );
-    expect(await tokenLeakReport(page, tokenA)).toEqual({
-      dom: false,
-      text: false,
-      storage: false,
-      cookie: false,
-      cacheLeaks: [],
-    });
-    expect(diagnosticsA.consoleText()).not.toContain(tokenA);
+    await expectSessionTokenIsolated(page, diagnosticsA);
     expect(diagnosticsA.pageErrors).toEqual([]);
 
-    // Device B: fresh context without token imports A's backup -> baseUrl/model restored, token empty.
+    // Device B: fresh authenticated context imports A's backup -> model restored.
     const contextB = await browser.newContext({
       baseURL,
       locale: 'de-DE',
@@ -802,6 +802,7 @@ test.describe('Daten exportieren und importieren', () => {
     });
     try {
       const pageB = await contextB.newPage();
+      const diagnosticsB = await installDiagnostics(pageB);
       await openApp(pageB);
       await expect(pageB.getByTestId('profile-gate')).toBeVisible();
       await openDataSection(pageB);
@@ -811,31 +812,27 @@ test.describe('Daten exportieren und importieren', () => {
       await expect(pageB.getByTestId('profile-gate')).toBeHidden();
       await expect(pageB.getByTestId('food-list')).toContainText('Geraet A Eintrag');
       await openSettings(pageB);
-      await expect(pageB.getByTestId('inference-base-url')).toHaveValue(BACKUP_AI_BASE_URL);
-      await expect(pageB.getByTestId('inference-model')).toHaveValue('model-A');
-      await expect(pageB.getByTestId('inference-token')).toHaveValue('');
-      await expect(pageB.getByTestId('inference-token')).toHaveAttribute(
-        'placeholder',
-        'API-Token',
-      );
-      await expect(pageB.getByTestId('inference-status')).toHaveText(
-        'KI ist nicht konfiguriert.',
-      );
+      await expectModelSettings(pageB, { model: 'model-A' });
+      await expect(pageB.getByTestId('data-section')).toBeVisible();
 
-      await pageB.getByTestId('inference-token').fill('token-B-manual');
+      // Saving a new model persists after reload in this context.
+      await pageB.getByTestId('inference-model').fill('model-B');
       await pageB.getByTestId('inference-save').click();
       await expect(pageB.getByTestId('inference-status')).toHaveText(
         'Gespeichert. KI ist konfiguriert.',
       );
-      await expect(pageB.getByTestId('inference-token')).toHaveAttribute(
-        'placeholder',
-        'Token gespeichert – leer lassen zum Beibehalten',
-      );
+      await pageB.reload();
+      await expect(pageB.getByTestId('today-view')).toBeVisible();
+      await openSettings(pageB);
+      await expectModelSettings(pageB, { model: 'model-B' });
+      await expectSessionTokenIsolated(pageB, diagnosticsB);
+      expect(diagnosticsB.pageErrors).toEqual([]);
     } finally {
       await contextB.close();
     }
 
-    // Device C: existing token survives import; base URL/model come from backup.
+    // Device C: existing model is replaced by the imported model; inference uses
+    // the fixed router URL and the session bearer token from this context.
     const contextC = await browser.newContext({
       baseURL,
       locale: 'de-DE',
@@ -845,11 +842,11 @@ test.describe('Daten exportieren und importieren', () => {
     try {
       const pageC = await contextC.newPage();
       const diagnosticsC = await installDiagnostics(pageC);
+      const stub = await installAiStub(pageC);
+      stub.respondFixture('clarification.json');
       await startAppWithProfile(pageC, PROFILE_MALE);
       await openSettings(pageC);
       await configureAi(pageC, {
-        baseUrl: 'https://device-c.example.test/v1',
-        token: 'token-C-kept',
         model: 'model-C',
         navigateToSettings: false,
       });
@@ -858,40 +855,24 @@ test.describe('Daten exportieren und importieren', () => {
       await confirmAndWaitForReload(pageC);
       await expect(pageC.getByTestId('food-list')).toContainText('Geraet A Eintrag');
       await openSettings(pageC);
-      await expect(pageC.getByTestId('inference-base-url')).toHaveValue(BACKUP_AI_BASE_URL);
-      await expect(pageC.getByTestId('inference-model')).toHaveValue('model-A');
-      await expect(pageC.getByTestId('inference-token')).toHaveValue('');
-      await expect(pageC.getByTestId('inference-token')).toHaveAttribute(
-        'placeholder',
-        'Token gespeichert – leer lassen zum Beibehalten',
-      );
-      await expect(pageC.getByTestId('inference-status')).toHaveText('KI ist konfiguriert.');
+      await expectModelSettings(pageC, { model: 'model-A' });
 
-      const externalStub = await installExternalAiStub(pageC, {
-        origin: 'https://ai.example.test',
-      });
       await gotoChatReady(pageC);
-      await sendChatMessage(pageC, 'Token bleibt erhalten');
+      await sendChatMessage(pageC, 'Modell und Sitzung');
       await waitForChatMessages(pageC, 2);
-      expect(externalStub.requests).toHaveLength(1);
-      expect(externalStub.requests[0].url).toBe(
-        'https://ai.example.test/v1/chat/completions',
+      expect(stub.requests).toHaveLength(1);
+      const request = stub.requests[0];
+      expect(request.url).toBe(FIXED_CHAT_COMPLETIONS_URL);
+      expect(headerValue(request, 'authorization')).toBe(
+        `Bearer ${TEST_ACCESS_TOKEN}`,
       );
-      expect(externalStub.requests[0].headers.authorization).toBe('Bearer token-C-kept');
-      expect(externalStub.requests[0].body.model).toBe('model-A');
-      expect(externalStub.requests[0].bodyText).not.toContain('token-C-kept');
-      expect(await tokenLeakReport(pageC, 'token-C-kept')).toEqual({
-        dom: false,
-        text: false,
-        storage: false,
-        cookie: false,
-        cacheLeaks: [],
-      });
-      expect(diagnosticsC.consoleText()).not.toContain('token-C-kept');
+      expect(request.body.model).toBe('model-A');
+      expect(request.bodyText).not.toContain(TEST_ACCESS_TOKEN);
+      await expectSessionTokenIsolated(pageC, diagnosticsC);
       assertOnlyAppOriginRequests(
         diagnosticsC,
         new URL(pageC.url()).origin,
-        ['https://ai.example.test'],
+        ['https://router.huggingface.co'],
       );
       expect(diagnosticsC.pageErrors).toEqual([]);
     } finally {
@@ -899,14 +880,13 @@ test.describe('Daten exportieren und importieren', () => {
     }
   });
 
-  test('FR-3/NFR-4: importing a profile-less empty backup clears user data and shows the profile gate while keeping config/token', async ({
+  test('FR-3/NFR-4: importing a profile-less empty backup clears user data and shows the profile gate while restoring the model', async ({
     page,
   }) => {
     const diagnostics = await installDiagnostics(page);
-    await setupDeviceWithAi(page, { token: 'token-keep-empty', model: 'model-old' });
+    await setupDeviceWithAi(page, { model: 'model-old' });
     const emptyBackup = createProfilelessBackup((backup) => {
       backup.data.inferenceConfig = {
-        baseUrl: BACKUP_AI_BASE_URL,
         model: 'empty-model',
         updatedAt: '2026-05-15T09:40:00.000Z',
       };
@@ -920,13 +900,7 @@ test.describe('Daten exportieren und importieren', () => {
     await navigate(page, 'history');
     await expect(page.getByTestId('history-day-link')).toHaveCount(0);
     await openSettings(page);
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(BACKUP_AI_BASE_URL);
-    await expect(page.getByTestId('inference-model')).toHaveValue('empty-model');
-    await expect(page.getByTestId('inference-token')).toHaveAttribute(
-      'placeholder',
-      'Token gespeichert – leer lassen zum Beibehalten',
-    );
-    await expect(page.getByTestId('inference-status')).toHaveText('KI ist konfiguriert.');
+    await expectModelSettings(page, { model: 'empty-model' });
     await expect(page.getByTestId('data-section')).toBeVisible();
 
     const exported = await downloadBackup(page);
@@ -942,9 +916,11 @@ test.describe('Daten exportieren und importieren', () => {
     ]) {
       expect(exported.json.data[key]).toEqual([]);
     }
-    expect(exported.json.data.inferenceConfig.baseUrl).toBe(BACKUP_AI_BASE_URL);
-    expect(exported.json.data.inferenceConfig.model).toBe('empty-model');
-    expect(exported.text).not.toContain('token-keep-empty');
+    expect(exported.json.data.inferenceConfig).toEqual({
+      model: 'empty-model',
+      updatedAt: '2026-05-15T09:40:00.000Z',
+    });
+    expect(exported.text).not.toContain(TEST_ACCESS_TOKEN);
     expect(diagnostics.pageErrors).toEqual([]);
   });
 
@@ -957,7 +933,7 @@ test.describe('Daten exportieren und importieren', () => {
       dialogs += 1;
       await dialog.dismiss();
     });
-    await setupDeviceWithAi(page, { token: 'token-matrix', model: 'model-matrix' });
+    await setupDeviceWithAi(page, { model: 'model-matrix' });
     const baseline = await downloadBackup(page);
     await page.evaluate(() => {
       window.__matrixNoReload = 'alive';
@@ -1109,27 +1085,24 @@ test.describe('Daten exportieren und importieren', () => {
 
     const after = await downloadBackup(page);
     expect(after.json.data).toEqual(baseline.json.data);
-    expect(after.text).not.toContain('token-matrix');
+    expect(after.text).not.toContain(TEST_ACCESS_TOKEN);
     expect(dialogs).toBe(0);
     expect(diagnostics.pageErrors).toEqual([]);
     expect(await getCspViolations(page)).toEqual([]);
   });
 
-  test('FR-2/FR-3/NFR-1/NFR-2: metadata/SQL/HTML payloads render literally, apiToken fields are ignored and existing token is preserved', async ({
+  test('FR-2/FR-3/NFR-1/NFR-2: metadata/SQL/HTML payloads render literally, legacy apiToken/baseUrl fields are ignored and session token is not leaked', async ({
     page,
   }) => {
     const diagnostics = await installDiagnostics(page);
     const htmlPayload = '<img src=x onerror="window.__xss=1">';
     const sqlPayload = "'); DROP TABLE day; --";
     const unicodePayload = '🍎 Ünïcode "Zitat" 中文';
-    const storedToken = 'token-stay-secret';
     const evilToken = 'evil-token-must-not-appear';
 
     await startAppWithProfile(page, PROFILE_MALE);
     await openSettings(page);
     await configureAi(page, {
-      baseUrl: 'https://old.example.test/v1',
-      token: storedToken,
       model: 'old-model',
       navigateToSettings: false,
     });
@@ -1139,7 +1112,7 @@ test.describe('Daten exportieren und importieren', () => {
       backup.apiToken = evilToken;
       backup.data.apiToken = evilToken;
       backup.data.inferenceConfig.apiToken = evilToken;
-      backup.data.inferenceConfig.baseUrl = BACKUP_AI_BASE_URL;
+      backup.data.inferenceConfig.baseUrl = 'https://legacy.example.test/v1';
       backup.data.inferenceConfig.model = 'payload-model';
       backup.data.foodEntries[0].description = htmlPayload;
       backup.data.foodEntries[1].description = sqlPayload;
@@ -1171,34 +1144,32 @@ test.describe('Daten exportieren und importieren', () => {
     expect(await getCspViolations(page)).toEqual([]);
 
     await openSettings(page);
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(BACKUP_AI_BASE_URL);
-    await expect(page.getByTestId('inference-model')).toHaveValue('payload-model');
-    await expect(page.getByTestId('inference-token')).toHaveAttribute(
-      'placeholder',
-      'Token gespeichert – leer lassen zum Beibehalten',
-    );
-    await expect(page.getByTestId('inference-status')).toHaveText('KI ist konfiguriert.');
+    await expectModelSettings(page, { model: 'payload-model' });
     const html = await page.locator('html').innerHTML();
-    expect(html).not.toContain(storedToken);
+    expect(html).not.toContain(TEST_ACCESS_TOKEN);
     expect(html).not.toContain(evilToken);
 
-    const externalStub = await installExternalAiStub(page, {
-      origin: 'https://ai.example.test',
-    });
+    const stub = await installAiStub(page);
+    stub.respondFixture('clarification.json');
     await gotoChatReady(page);
     await sendChatMessage(page, 'Payload Prüfung');
     await waitForChatMessages(page, 6);
-    expect(externalStub.requests).toHaveLength(1);
-    expect(externalStub.requests[0].headers.authorization).toBe(`Bearer ${storedToken}`);
-    expect(externalStub.requests[0].body.model).toBe('payload-model');
-    expect(externalStub.requests[0].bodyText).not.toContain(storedToken);
+    expect(stub.requests).toHaveLength(1);
+    expect(stub.requests[0].url).toBe(FIXED_CHAT_COMPLETIONS_URL);
+    expect(headerValue(stub.requests[0], 'authorization')).toBe(
+      `Bearer ${TEST_ACCESS_TOKEN}`,
+    );
+    expect(stub.requests[0].body.model).toBe('payload-model');
+    expect(stub.requests[0].bodyText).not.toContain(TEST_ACCESS_TOKEN);
 
     await openDataSection(page);
     const exported = await downloadBackup(page);
-    expect(exported.text).not.toContain(storedToken);
+    expect(exported.text).not.toContain(TEST_ACCESS_TOKEN);
     expect(exported.text).not.toContain(evilToken);
     expect(exported.text).not.toContain('apiToken');
     expect(exported.text).not.toContain('api_token');
+    expect(exported.text).not.toContain('baseUrl');
+    expect(exported.text).not.toContain('base_url');
     const exportedFood = exported.json.data.foodEntries.find(
       (entry) => entry.description === htmlPayload,
     );
@@ -1215,7 +1186,11 @@ test.describe('Daten exportieren und importieren', () => {
     await addPastEntry(page, { kind: 'food', description: 'Nach XSS', kcal: 10 });
     await expect(page.getByTestId('past-food-list')).toContainText('Nach XSS');
 
-    expect(await tokenLeakReport(page, storedToken)).toEqual({
+    expect(
+      await tokenLeakReport(page, TEST_ACCESS_TOKEN, {
+        allowedSessionKeys: ALLOWED_SESSION_KEYS,
+      }),
+    ).toEqual({
       dom: false,
       text: false,
       storage: false,
@@ -1229,7 +1204,7 @@ test.describe('Daten exportieren und importieren', () => {
       cookie: false,
       cacheLeaks: [],
     });
-    expect(diagnostics.consoleText()).not.toContain(storedToken);
+    expect(diagnostics.consoleText()).not.toContain(TEST_ACCESS_TOKEN);
     expect(diagnostics.consoleText()).not.toContain(evilToken);
     expect(diagnostics.pageErrors).toEqual([]);
   });
@@ -1239,7 +1214,7 @@ test.describe('Daten exportieren und importieren', () => {
     context,
   }) => {
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v4';");
+    expect(sw).toContain("const CACHE_VERSION = 'v5';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     for (const file of [
       'src/smarter-eat/data-backup/boundary/backup-section.js',
@@ -1490,8 +1465,7 @@ test.describe('Daten exportieren und importieren', () => {
     });
     await installFlushFailureHarness(page);
 
-    const token = 'token-flush-failure-e2e-secret';
-    await setupDeviceWithAi(page, { token, model: 'model-old' });
+    await setupDeviceWithAi(page, { model: 'model-old' });
     const backup = createValidBackup();
     await page.evaluate(() => {
       window.__flushNoReload = 'alive';
@@ -1507,7 +1481,7 @@ test.describe('Daten exportieren und importieren', () => {
     await expect(error).toHaveText(ERROR_MESSAGES.FLUSH_FAILED);
     await expect(error).toHaveAttribute('role', 'alert');
     await expect(error).not.toContainText('simulierter Flush-Fehler');
-    await expect(error).not.toContainText(token);
+    await expect(error).not.toContainText(TEST_ACCESS_TOKEN);
     await expect(page.getByTestId('data-import-confirmation')).toBeVisible();
     await expect(page.getByTestId('data-import-summary')).toHaveText(FULL_BACKUP_SUMMARY);
     await expect(page.getByTestId('data-import-status')).toHaveText('');
@@ -1525,7 +1499,7 @@ test.describe('Daten exportieren und importieren', () => {
       expect.arrayContaining(['Backup Frühstück', 'Backup Abendessen']),
     );
     expect(committed.json.data.inferenceConfig.model).toBe('backup-model');
-    expect(committed.text).not.toContain(token);
+    expect(committed.text).not.toContain(TEST_ACCESS_TOKEN);
     expect(committed.text).not.toContain('simulierter Flush-Fehler');
     expect(await page.evaluate(() => window.__flushNoReload)).toBe('alive');
 
@@ -1554,19 +1528,17 @@ test.describe('Daten exportieren und importieren', () => {
     await expect(page.getByTestId('food-list')).not.toContainText('Alt Apfel');
 
     await openSettings(page);
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(BACKUP_AI_BASE_URL);
-    await expect(page.getByTestId('inference-model')).toHaveValue('backup-model');
-    await expect(page.getByTestId('inference-token')).toHaveAttribute(
-      'placeholder',
-      'Token gespeichert – leer lassen zum Beibehalten',
-    );
-    await expect(page.getByTestId('inference-status')).toHaveText('KI ist konfiguriert.');
+    await expectModelSettings(page, { model: 'backup-model' });
 
     expect(dialogs).toBe(0);
     expect(diagnostics.pageErrors).toEqual([]);
-    expect(diagnostics.consoleText()).not.toContain(token);
+    expect(diagnostics.consoleText()).not.toContain(TEST_ACCESS_TOKEN);
     expect(diagnostics.consoleText()).not.toContain('simulierter Flush-Fehler');
-    expect(await tokenLeakReport(page, token)).toEqual({
+    expect(
+      await tokenLeakReport(page, TEST_ACCESS_TOKEN, {
+        allowedSessionKeys: ALLOWED_SESSION_KEYS,
+      }),
+    ).toEqual({
       dom: false,
       text: false,
       storage: false,

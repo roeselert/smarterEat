@@ -14,7 +14,10 @@ export async function loadPGliteClass() {
   return pgliteClassPromise;
 }
 
-export async function createPGlite(dataDir = 'idb://smarter-eat') {
+export async function createPGlite(dataDir) {
+  if (typeof dataDir !== 'string' || dataDir.trim().length === 0) {
+    throw new TypeError('dataDir ist erforderlich');
+  }
   const PGliteClass = await loadPGliteClass();
   return new PGliteClass(dataDir);
 }

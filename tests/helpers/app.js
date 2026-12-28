@@ -1,5 +1,10 @@
 import { expect } from '@playwright/test';
 import { readAiFixture } from './repo.js';
+import {
+  TEST_ACCESS_TOKEN,
+  ensureTestAuth,
+  setupTestAuth,
+} from './auth.js';
 
 export const TODAY = '2026-05-15';
 export const TODAY_GERMAN = '15.05.2026';
@@ -9,8 +14,11 @@ export const PREVIOUS_DAY = '2026-05-13';
 export const FIXED_NOW = new Date('2026-05-15T10:00:00.000Z');
 export const FIXED_NEXT_DAY = new Date('2026-05-16T00:05:00.000Z');
 
-export const TEST_AI_TOKEN = 'hf_test_secret_token_12345';
 export const TEST_AI_MODEL = 'test-model';
+export const TEST_AI_ACCESS_TOKEN = TEST_ACCESS_TOKEN;
+export const FIXED_INFERENCE_URL = 'https://router.huggingface.co/v1';
+export const FIXED_CHAT_COMPLETIONS_URL = `${FIXED_INFERENCE_URL}/chat/completions`;
+export { TEST_ACCESS_TOKEN, setupTestAuth };
 
 export const PROFILE_MALE = Object.freeze({
   sex: 'male',
@@ -48,7 +56,15 @@ export async function setClockDate(page, clock) {
   await page.clock.setSystemTime(clock);
 }
 
-export async function openApp(page, { clock = FIXED_NOW } = {}) {
+export async function openApp(
+  page,
+  { clock = FIXED_NOW, authenticated = true, authOptions = {} } = {},
+) {
+  if (authenticated) {
+    await ensureTestAuth(page, authOptions);
+  } else {
+    await ensureTestAuth(page, { ...authOptions, authenticated: false });
+  }
   if (clock) {
     await installClock(page, clock);
   }
@@ -105,16 +121,72 @@ export async function navigate(page, route) {
   await expect(page.getByTestId(VIEW_BY_ROUTE[route])).toBeVisible();
 }
 
-export function aiBaseUrl(page) {
-  const url = new URL('ai/v1', page.url());
-  return url.href.replace(/\/+$/, '');
+export async function installSettingsLoadWatcher(page) {
+  await page.evaluate(() => {
+    window.__smarterEatSettingsLoaded = false;
+    if (window.__smarterEatSettingsBodyObserver) {
+      window.__smarterEatSettingsBodyObserver.disconnect();
+    }
+    if (window.__smarterEatSettingsStatusObserver) {
+      window.__smarterEatSettingsStatusObserver.disconnect();
+    }
+    const bodyObserver = new MutationObserver(() => {
+      const status = document.querySelector('[data-testid="inference-status"]');
+      if (!status || status.dataset.loadWatched === '1') {
+        return;
+      }
+      status.dataset.loadWatched = '1';
+      const statusObserver = new MutationObserver(() => {
+        window.__smarterEatSettingsLoaded = true;
+        statusObserver.disconnect();
+        bodyObserver.disconnect();
+      });
+      statusObserver.observe(status, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      window.__smarterEatSettingsStatusObserver = statusObserver;
+    });
+    bodyObserver.observe(document.body, { childList: true, subtree: true });
+    window.__smarterEatSettingsBodyObserver = bodyObserver;
+  });
+}
+
+export async function waitForSettingsLoaded(page) {
+  await expect
+    .poll(() => page.evaluate(() => window.__smarterEatSettingsLoaded === true))
+    .toBe(true);
+}
+
+export async function saveModel(page, model = TEST_AI_MODEL) {
+  const modelInput = page.getByTestId('inference-model');
+  const saveButton = page.getByTestId('inference-save');
+  const status = page.getByTestId('inference-status');
+  await modelInput.fill(model);
+  await saveButton.click();
+  await expect(async () => {
+    if ((await status.textContent()) === 'Gespeichert. KI ist konfiguriert.') {
+      return;
+    }
+    const errorText = (await page.getByTestId('inference-error').textContent()) ?? '';
+    if (
+      errorText === 'Bitte gib ein Modell an (maximal 200 Zeichen).' &&
+      model.trim().length > 0 &&
+      model.trim().length <= 200
+    ) {
+      await modelInput.fill(model);
+      await saveButton.click();
+    }
+    await expect(status).toHaveText('Gespeichert. KI ist konfiguriert.', {
+      timeout: 500,
+    });
+  }).toPass({ timeout: 5000 });
 }
 
 export async function configureAi(
   page,
   {
-    baseUrl = null,
-    token = TEST_AI_TOKEN,
     model = TEST_AI_MODEL,
     navigateToSettings = true,
   } = {},
@@ -122,14 +194,7 @@ export async function configureAi(
   if (navigateToSettings) {
     await openSettings(page);
   }
-  const targetBaseUrl = baseUrl ?? aiBaseUrl(page);
-  await page.getByTestId('inference-base-url').fill(targetBaseUrl);
-  await page.getByTestId('inference-token').fill(token);
-  await page.getByTestId('inference-model').fill(model);
-  await page.getByTestId('inference-save').click();
-  await expect(page.getByTestId('inference-status')).toHaveText(
-    'Gespeichert. KI ist konfiguriert.',
-  );
+  await saveModel(page, model);
 }
 
 export async function openProfileEdit(page) {
@@ -138,8 +203,13 @@ export async function openProfileEdit(page) {
 }
 
 export async function openSettings(page) {
+  await installSettingsLoadWatcher(page);
   await navigate(page, 'settings');
-  await expect(page.getByTestId('inference-base-url')).not.toHaveValue('');
+  await expect(page.getByTestId('inference-fixed-url')).toHaveText(
+    FIXED_INFERENCE_URL,
+  );
+  await expect(page.getByTestId('inference-model')).toBeVisible();
+  await waitForSettingsLoaded(page);
 }
 
 export async function gotoChatReady(page) {
@@ -291,22 +361,56 @@ function jsonEnvelope(content) {
 }
 
 /**
- * Installs a Playwright route stub for the same-origin AI endpoint used in e2e
- * tests (configured base URL: <app>/ai/v1). Only the external AI is stubbed;
- * all app modules and PGlite run for real.
+ * Installs a CORS-aware Playwright route stub for the fixed Hugging Face
+ * Router inference endpoint used in e2e tests (FR-12/NFR-1). Only the external
+ * AI is stubbed; all app modules and PGlite run for real.
  */
 export async function installAiStub(page) {
   const requests = [];
+  let lastContent = null;
+  let lastStatus = 200;
   let handler = async ({ route }) => {
     await route.fulfill({
       status: 500,
-      contentType: 'application/json',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ error: 'Kein AI-Stub konfiguriert' }),
     });
   };
 
-  await page.route('**/ai/v1/chat/completions', async (route) => {
+  function wrapRoute(route) {
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': new URL(page.url()).origin,
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'authorization, content-type',
+    };
+    return new Proxy(route, {
+      get(target, property) {
+        if (property === 'fulfill') {
+          return (options = {}) =>
+            target.fulfill({
+              ...options,
+              headers: { ...corsHeaders, ...(options.headers ?? {}) },
+            });
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }
+
+  await page.route(/^https:\/\/router\.huggingface\.co\/v1\/chat\/completions(?:\?.*)?$/, async (route) => {
     const request = route.request();
+    if (request.method() === 'OPTIONS') {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': new URL(page.url()).origin,
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'authorization, content-type',
+        },
+      });
+      return;
+    }
     const record = {
       url: request.url(),
       method: request.method(),
@@ -316,27 +420,36 @@ export async function installAiStub(page) {
     };
     requests.push(record);
     try {
-      await handler({ route, request, record, index: requests.length - 1 });
+      await handler({
+        route: wrapRoute(route),
+        request,
+        record,
+        index: requests.length - 1,
+      });
     } catch {
       // Requests can be aborted by the client timeout or test teardown.
     }
   });
 
   function respondContent(content, { status = 200 } = {}) {
+    lastContent = content;
+    lastStatus = status;
     handler = async ({ route }) => {
       await route.fulfill({
         status,
-        contentType: 'application/json',
+        headers: { 'Content-Type': 'application/json' },
         body: jsonEnvelope(content),
       });
     };
   }
 
   function respondRaw(body, { status = 200 } = {}) {
+    lastContent = null;
+    lastStatus = status;
     handler = async ({ route }) => {
       await route.fulfill({
         status,
-        contentType: 'application/json',
+        headers: { 'Content-Type': 'application/json' },
         body,
       });
     };
@@ -354,6 +467,16 @@ export async function installAiStub(page) {
     respondRaw,
     respondStatus(status, body = '{}') {
       respondRaw(body, { status });
+    },
+    setContent(nextContent) {
+      respondContent(nextContent, { status: lastStatus });
+    },
+    setStatus(nextStatus) {
+      if (lastContent !== null) {
+        respondContent(lastContent, { status: nextStatus });
+      } else {
+        respondRaw('{}', { status: nextStatus });
+      }
     },
     abort() {
       handler = async ({ route }) => {
@@ -375,7 +498,7 @@ export async function installAiStub(page) {
         try {
           await route.fulfill({
             status,
-            contentType: 'application/json',
+            headers: { 'Content-Type': 'application/json' },
             body: jsonEnvelope(readAiFixture(fixture)),
           });
         } catch {
@@ -390,55 +513,17 @@ export async function installAiStub(page) {
   };
 }
 
-/**
- * Installs a CORS-aware stub for an external configured AI endpoint
- * (https://ai.example.test/v1). Handles the OPTIONS preflight so the browser
- * can perform the real cross-origin request without touching the network.
- */
 export async function installExternalAiStub(
   page,
-  { origin = 'https://ai.example.test', content = readAiFixture('clarification.json') } = {},
+  { content = readAiFixture('clarification.json'), status = 200 } = {},
 ) {
-  const requests = [];
-  let responseContent = content;
-  let status = 200;
-
-  await page.route(`${origin}/**`, async (route) => {
-    const request = route.request();
-    const appOrigin = new URL(page.url()).origin;
-    const corsHeaders = {
-      'Access-Control-Allow-Origin': appOrigin,
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'authorization, content-type',
-    };
-    if (request.method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers: corsHeaders });
-      return;
-    }
-    const record = {
-      url: request.url(),
-      method: request.method(),
-      headers: await request.allHeaders(),
-      bodyText: request.postData(),
-      body: parseBody(request),
-    };
-    requests.push(record);
-    await route.fulfill({
-      status,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      body: jsonEnvelope(responseContent),
-    });
-  });
-
-  return {
-    requests,
-    setContent(nextContent) {
-      responseContent = nextContent;
-    },
-    setStatus(nextStatus) {
-      status = nextStatus;
-    },
-  };
+  const stub = await installAiStub(page);
+  if (status === 200) {
+    stub.respondContent(content);
+  } else {
+    stub.respondRaw(JSON.stringify({ error: 'stub failure' }), { status });
+  }
+  return stub;
 }
 
 export async function installDiagnostics(page) {

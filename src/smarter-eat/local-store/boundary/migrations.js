@@ -121,6 +121,13 @@ const MIGRATION_2_STATEMENTS = [
     ADD CONSTRAINT chat_turn_user_message_id_fkey
     FOREIGN KEY (user_message_id) REFERENCES chat_message(id) ON DELETE SET NULL
   `,
+  'ALTER TABLE inference_config DROP COLUMN IF EXISTS base_url',
+  'ALTER TABLE inference_config DROP COLUMN IF EXISTS api_token',
+  'ALTER TABLE chat_turn DROP CONSTRAINT IF EXISTS chat_turn_error_kind_check',
+  `
+  ALTER TABLE chat_turn ADD CONSTRAINT chat_turn_error_kind_check
+    CHECK (error_kind IN ('unconfigured','offline','network','timeout','http','unauthorized','invalid_response'))
+  `,
 ];
 
 export const SCHEMA_VERSION = 2;

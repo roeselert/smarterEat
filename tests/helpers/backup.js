@@ -1,7 +1,5 @@
 import fs from 'node:fs/promises';
 
-export const BACKUP_AI_BASE_URL = 'https://ai.example.test/v1';
-
 export function createValidBackup(mutate = () => {}) {
   const backup = {
     format: 'smarter-eat-backup',
@@ -154,7 +152,6 @@ export function createValidBackup(mutate = () => {}) {
         },
       ],
       inferenceConfig: {
-        baseUrl: BACKUP_AI_BASE_URL,
         model: 'backup-model',
         updatedAt: '2026-05-15T08:15:00.000Z',
       },
@@ -239,11 +236,15 @@ export async function selectSyntheticFile(
   );
 }
 
-export async function tokenLeakReport(page, secret) {
-  return page.evaluate(async (value) => {
+export async function tokenLeakReport(page, secret, { allowedSessionKeys = [] } = {}) {
+  return page.evaluate(
+    async ({ value, allowedKeys }) => {
+    const allowed = new Set(allowedKeys);
     const storage = [
       ...Object.entries({ ...localStorage }),
-      ...Object.entries({ ...sessionStorage }),
+      ...Object.entries({ ...sessionStorage }).filter(
+        ([key]) => !allowed.has(key),
+      ),
     ]
       .map(([key, entry]) => `${key}=${entry}`)
       .join('\n');
@@ -270,5 +271,7 @@ export async function tokenLeakReport(page, secret) {
       cookie: document.cookie.includes(value),
       cacheLeaks,
     };
-  }, secret);
+    },
+    { value: secret, allowedKeys: allowedSessionKeys },
+  );
 }

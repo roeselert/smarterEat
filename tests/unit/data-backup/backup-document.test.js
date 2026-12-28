@@ -161,7 +161,6 @@ const BASE_DOCUMENT = Object.freeze({
       },
     ],
     inferenceConfig: {
-      baseUrl: 'https://router.huggingface.co/v1',
       model: 'test-model',
       updatedAt: '2026-05-14T08:30:00.000Z',
     },
@@ -190,7 +189,6 @@ function minimalDocument(mutate = () => {}) {
       foodProposals: [],
       proposalItems: [],
       inferenceConfig: {
-        baseUrl: 'https://router.huggingface.co/v1',
         model: '',
         updatedAt: '2026-05-14T08:30:00.000Z',
       },
@@ -242,7 +240,6 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
         foodProposals: [],
         proposalItems: [],
         inferenceConfig: {
-          baseUrl: 'https://router.huggingface.co/v1',
           model: '',
           updatedAt: '2026-05-14T08:30:00.000Z',
         },
@@ -254,7 +251,7 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     expect(Object.isFrozen(result.data.inferenceConfig)).toBe(true);
   });
 
-  it('normalizes timestamps, base URL and model, ignores unknown/apiToken fields and does not mutate input', () => {
+  it('normalizes timestamps and model, ignores unknown/baseUrl/apiToken fields and does not mutate input', () => {
     const document = makeDocument((doc) => {
       doc.exportedAt = '2026-05-15T12:00:00+02:00';
       doc.extra = 'ignored-root';
@@ -270,7 +267,7 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
       doc.data.chatMessages[0].createdAt = '2026-05-15T11:30:00+02:00';
       doc.data.chatTurns[0].createdAt = '2026-05-15T11:30:00.100+02:00';
       doc.data.foodProposals[1].resolvedAt = '2026-05-14T12:05:00+02:00';
-      doc.data.inferenceConfig.baseUrl = '  https://router.huggingface.co/v1///  ';
+      doc.data.inferenceConfig.baseUrl = 'https://leak-base-url.example.test/v1';
       doc.data.inferenceConfig.model = '  test-model  ';
       doc.data.inferenceConfig.updatedAt = '2026-05-14T10:30:00+02:00';
       doc.data.inferenceConfig.apiToken = 'leak-config';
@@ -288,11 +285,10 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     expect(result.data.chatTurns[0].createdAt).toBe('2026-05-15T09:30:00.100Z');
     expect(result.data.foodProposals[1].resolvedAt).toBe('2026-05-14T10:05:00.000Z');
     expect(result.data.inferenceConfig).toEqual({
-      baseUrl: 'https://router.huggingface.co/v1',
       model: 'test-model',
       updatedAt: '2026-05-14T08:30:00.000Z',
     });
-    expect(Object.keys(result.data.inferenceConfig)).toEqual(['baseUrl', 'model', 'updatedAt']);
+    expect(Object.keys(result.data.inferenceConfig)).toEqual(['model', 'updatedAt']);
     expect(Object.keys(result)).toEqual([
       'format',
       'formatVersion',
@@ -772,7 +768,15 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
         d.data.chatTurns[0].status = 'bogus';
       }),
     );
-    for (const errorKind of ['unconfigured', 'offline', 'network', 'timeout', 'http', 'invalid_response']) {
+    for (const errorKind of [
+      'unconfigured',
+      'offline',
+      'network',
+      'timeout',
+      'http',
+      'unauthorized',
+      'invalid_response',
+    ]) {
       const doc = makeDocument((d) => {
         d.data.chatTurns[1].errorKind = errorKind;
       });
@@ -790,7 +794,7 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
         d.data.chatTurns[1].errorKind = undefined;
       }),
     );
-    for (const errorStatus of [null, 0, 404, 500]) {
+    for (const errorStatus of [null, 0, 401, 404, 500]) {
       const doc = makeDocument((d) => {
         d.data.chatTurns[1].errorStatus = errorStatus;
       });
@@ -940,7 +944,7 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     ).toEqual([62, 61, 60]);
   });
 
-  it('validates inference config URLs, models and ignores apiToken', () => {
+  it('validates model-only inference config and ignores legacy baseUrl/apiToken fields', () => {
     expectInvalid(
       makeDocument((d) => {
         delete d.data.inferenceConfig;
@@ -955,31 +959,38 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     }
 
     const validOverrides = [
-      { baseUrl: 'http://example.test/v1', model: '' },
-      { baseUrl: ' https://example.test/v1/// ', model: '   ' },
-      { baseUrl: `https://example.test/${'a'.repeat(2027)}`, model: 'm'.repeat(200) },
+      { model: '' },
+      { model: '   ' },
+      { model: 'm'.repeat(200) },
+      { model: '  trimmed-model  ' },
     ];
     for (const overrides of validOverrides) {
       const doc = makeDocument((d) => {
         d.data.inferenceConfig = { ...d.data.inferenceConfig, ...overrides };
       });
       const result = validateBackupDocument(doc, { schemaVersion: 2 }).data.inferenceConfig;
-      expect(result.baseUrl.startsWith('http')).toBe(true);
-      expect(result.baseUrl.endsWith('/')).toBe(false);
+      expect(result.model).toBe(overrides.model.trim());
       expect(result.model.length).toBeLessThanOrEqual(200);
+      expect(Object.keys(result)).toEqual(['model', 'updatedAt']);
     }
 
+    // Legacy baseUrl/apiToken fields are ignored rather than rejected or returned.
+    const legacyDoc = validateBackupDocument(
+      makeDocument((d) => {
+        d.data.inferenceConfig.baseUrl = 'https://legacy.example.test/v1';
+        d.data.inferenceConfig.apiToken = 'legacy-secret';
+        d.data.inferenceConfig.model = '  legacy-model  ';
+      }),
+      { schemaVersion: 2 },
+    ).data.inferenceConfig;
+    expect(legacyDoc).toEqual({
+      model: 'legacy-model',
+      updatedAt: '2026-05-14T08:30:00.000Z',
+    });
+    expect(legacyDoc).not.toHaveProperty('baseUrl');
+    expect(legacyDoc).not.toHaveProperty('apiToken');
+
     const invalidOverrides = [
-      { baseUrl: '' },
-      { baseUrl: '   ' },
-      { baseUrl: 'not-a-url' },
-      { baseUrl: 'ftp://example.test/v1' },
-      { baseUrl: 'javascript:alert(1)' },
-      { baseUrl: 'file:///tmp/backup' },
-      { baseUrl: 'https://' },
-      { baseUrl: `https://example.test/${'a'.repeat(2049)}` },
-      { baseUrl: 42 },
-      { baseUrl: null },
       { model: 'm'.repeat(201) },
       { model: 42 },
       { model: null },
@@ -995,15 +1006,18 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     }
   });
 
-  it('ignores apiToken in inferenceConfig and never returns it', () => {
+  it('ignores apiToken and baseUrl in inferenceConfig and never returns them', () => {
     const document = minimalDocument((doc) => {
       doc.data.inferenceConfig.apiToken = 'evil-token';
+      doc.data.inferenceConfig.baseUrl = 'https://evil.example.test/v1';
       doc.data.inferenceConfig.extra = 'ignored';
     });
     const prepared = validateBackupDocument(document, { schemaVersion: 2 });
     expect(JSON.stringify(prepared)).not.toContain('evil-token');
+    expect(JSON.stringify(prepared)).not.toContain('evil.example.test');
     expect(JSON.stringify(prepared)).not.toContain('ignored');
     expect(prepared.data.inferenceConfig).not.toHaveProperty('apiToken');
+    expect(prepared.data.inferenceConfig).not.toHaveProperty('baseUrl');
   });
 
   it('returns strictly normalized numeric and null fields', () => {

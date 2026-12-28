@@ -16,9 +16,12 @@ function createExecutor(raw) {
   };
 }
 
-export async function createLocalDatabase({ PGliteClass, dataDir = 'idb://smarter-eat' } = {}) {
+export async function createLocalDatabase({ PGliteClass, dataDir } = {}) {
   if (typeof PGliteClass !== 'function') {
     throw new TypeError('PGliteClass ist erforderlich');
+  }
+  if (typeof dataDir !== 'string' || dataDir.trim().length === 0) {
+    throw new TypeError('dataDir ist erforderlich');
   }
 
   const raw = new PGliteClass(dataDir);

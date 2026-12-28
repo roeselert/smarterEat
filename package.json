@@ -10,6 +10,7 @@
   "scripts": {
     "lint": "eslint .",
     "duplication": "jscpd --config .jscpd.json src",
+    "build:space": "node scripts/build-space.js",
     "test:unit": "vitest run --config tests/vitest.config.js",
     "test:e2e": "playwright test --config tests/playwright.config.js",
     "test": "npm run test:unit && npm run test:e2e",

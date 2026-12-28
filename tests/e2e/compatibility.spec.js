@@ -58,13 +58,15 @@ test.describe('Compatibility, localization and static deployment', () => {
     expect(precache.length).toBeGreaterThan(10);
     expect(precache.every((entry) => entry.startsWith('./'))).toBe(true);
 
-    const pages = readRepoText('.github/workflows/pages.yml');
-    expect(pages).toMatch(
-      /cp -R index\.html manifest\.webmanifest sw\.js styles icons src vendor _site\//,
-    );
-    expect(pages).not.toMatch(/cp[^\n]*(?:tests|docs|package\.json|package-lock\.json)/);
-    expect(pages).toContain('npm run check');
-    expect(pages).toContain('npx playwright install --with-deps chromium');
+    // GitHub Pages deployment workflow is replaced by the static HF Space
+    // build (FR-18/NFR-7); CI, CodeQL and Dependabot remain.
+    expect(repoFileExists('.github/workflows/pages.yml')).toBe(false);
+    const buildSpace = readRepoText('scripts/build-space.js');
+    expect(buildSpace).toContain("'index.html'");
+    expect(buildSpace).toContain("'vendor'");
+    expect(buildSpace).not.toMatch(/tests|docs|package\.json|package-lock\.json/);
+    const packageJson = JSON.parse(readRepoText('package.json'));
+    expect(packageJson.scripts['build:space']).toBe('node scripts/build-space.js');
     const ci = readRepoText('.github/workflows/ci.yml');
     expect(ci).toContain('node-version: 22');
     expect(ci).toContain('npm run check');
@@ -91,6 +93,7 @@ test.describe('Compatibility, localization and static deployment', () => {
       '/smarter-eat/package.json',
       '/smarter-eat/tests/static-server.mjs',
       '/smarter-eat/docs/handoffs/smarter-eat-mvp/design.md',
+      '/smarter-eat/docs/handoffs/hf-static-space/design.md',
       '/smarter-eat/%2e%2e/package.json',
       '/package.json',
       '/smarter-eat/node_modules/@playwright/test/package.json',
@@ -177,11 +180,12 @@ test.describe('Compatibility, localization and static deployment', () => {
     await openSettings(page);
     bodyText = await page.evaluate(() => document.body.innerText);
     expect(bodyText).toContain('Einstellungen');
-    expect(bodyText).toContain('Basis-URL');
-    expect(bodyText).toContain('API-Token');
+    expect(bodyText).toContain('Basis-URL (fest):');
+    expect(bodyText).toContain('https://router.huggingface.co/v1');
     expect(bodyText).toContain('Modell');
     expect(bodyText).toContain('KI ist nicht konfiguriert.');
-    expect(bodyText).toContain('nur lokal gespeichert');
+    expect(bodyText).toContain('nur das Modell wird lokal gespeichert');
+    expect(bodyText).not.toContain('API-Token');
     expect(bodyText).not.toMatch(/\b(Settings|Save|Cancel|Model|Delete|Remove)\b/);
 
     // German validation errors in the UI use German copy, never raw codes.

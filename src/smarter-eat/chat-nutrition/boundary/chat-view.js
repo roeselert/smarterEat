@@ -380,7 +380,7 @@ export function mountChatView(
 
     if (state.availability === 'unconfigured') {
       unavailableNotice.textContent =
-        'Die KI ist nicht konfiguriert. Bitte URL, Token und Modell in den Einstellungen speichern oder Einträge manuell erfassen.';
+        'Die KI ist nicht konfiguriert. Bitte speichere ein Modell in den Einstellungen oder erfasse Einträge manuell.';
       unavailableNotice.hidden = false;
     } else if (state.availability === 'offline') {
       unavailableNotice.textContent =

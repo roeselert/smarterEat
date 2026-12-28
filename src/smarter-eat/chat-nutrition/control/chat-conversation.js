@@ -80,6 +80,8 @@ export function createChatConversation({
   dailyLog,
   providerConfiguration,
   inferenceClient,
+  accessTokenProvider,
+  onAuthExpired = null,
   now = () => new Date(),
 } = {}) {
   if (!db) {
@@ -93,6 +95,9 @@ export function createChatConversation({
   }
   if (!inferenceClient) {
     throw new TypeError('inferenceClient ist erforderlich');
+  }
+  if (typeof accessTokenProvider !== 'function') {
+    throw new TypeError('accessTokenProvider ist erforderlich');
   }
 
   function availabilityFor(config, online) {
@@ -184,8 +189,21 @@ export function createChatConversation({
     return rows.reverse().map((row) => ({ role: row.role, content: row.content }));
   }
 
-  async function callInference(config, messages, online) {
-    const payload = { config, messages, isOnline: online };
+  async function resolveAccessToken() {
+    let token;
+    try {
+      token = await accessTokenProvider();
+    } catch {
+      throw new InferenceError('unauthorized');
+    }
+    if (typeof token !== 'string' || token.trim().length === 0) {
+      throw new InferenceError('unauthorized');
+    }
+    return token;
+  }
+
+  async function callInference(config, messages, online, accessToken) {
+    const payload = { config, messages, isOnline: online, accessToken };
     if (inferenceClient && typeof inferenceClient.sendChatCompletion === 'function') {
       return inferenceClient.sendChatCompletion(payload);
     }
@@ -205,11 +223,23 @@ export function createChatConversation({
   }
 
   async function callAndParse(config, messages, online) {
-    const result = await callInference(config, messages, online);
+    const accessToken = await resolveAccessToken();
+    const result = await callInference(config, messages, online, accessToken);
     if (typeof result === 'string') {
       return parseModelContent(result);
     }
     return validateModelResponse(result);
+  }
+
+  async function notifyAuthExpired(inferenceError) {
+    if (inferenceError?.kind !== 'unauthorized' || typeof onAuthExpired !== 'function') {
+      return;
+    }
+    try {
+      await onAuthExpired();
+    } catch {
+      // Expiry handling is best-effort and must not mask the failed turn.
+    }
   }
 
   async function storeAssistantResult(tx, { turnId, parsed }) {
@@ -275,7 +305,7 @@ export function createChatConversation({
     if (!config.isConfigured()) {
       throw chatError(
         'INFERENCE_UNCONFIGURED',
-        'Die KI ist nicht konfiguriert. Bitte URL, Token und Modell in den Einstellungen speichern oder Einträge manuell erfassen.',
+        'Die KI ist nicht konfiguriert. Bitte speichere ein Modell in den Einstellungen oder erfasse Einträge manuell.',
       );
     }
     if (!online) {
@@ -318,7 +348,11 @@ export function createChatConversation({
       });
     } catch (error) {
       const inferenceError = toInferenceError(error);
-      await markTurnFailed(created.turn.id, inferenceError);
+      try {
+        await markTurnFailed(created.turn.id, inferenceError);
+      } finally {
+        await notifyAuthExpired(inferenceError);
+      }
     }
     return loadState({ isOnline: online });
   }
@@ -365,7 +399,11 @@ export function createChatConversation({
       });
     } catch (error) {
       const inferenceError = toInferenceError(error);
-      await markTurnFailed(id, inferenceError);
+      try {
+        await markTurnFailed(id, inferenceError);
+      } finally {
+        await notifyAuthExpired(inferenceError);
+      }
     }
     return loadState({ isOnline: online });
   }

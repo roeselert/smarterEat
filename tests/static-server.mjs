@@ -80,6 +80,29 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/__test__/iframe-wrapper.html') {
+    const wrapper = `<!DOCTYPE html>
+<html lang="de">
+  <head><meta charset="utf-8"><title>smarterEat iframe wrapper</title></head>
+  <body>
+    <iframe data-testid="app-frame" src="${MOUNT_PATH}" width="1200" height="900"></iframe>
+  </body>
+</html>`;
+    const body = Buffer.from(wrapper, 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': body.length,
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(body);
+    return;
+  }
+
   if (!pathname.startsWith(MOUNT_PATH)) {
     sendText(res, 404, 'Not Found');
     return;

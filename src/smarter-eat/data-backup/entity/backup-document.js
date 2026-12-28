@@ -1,7 +1,6 @@
 export const BACKUP_FORMAT = 'smarter-eat-backup';
 export const BACKUP_FORMAT_VERSION = 1;
 
-const MAX_BASE_URL_LENGTH = 2048;
 const MAX_MODEL_LENGTH = 200;
 const MAX_DESCRIPTION_LENGTH = 200;
 const MAX_CHAT_CONTENT_LENGTH = 10000;
@@ -19,6 +18,7 @@ const ERROR_KINDS = Object.freeze([
   'network',
   'timeout',
   'http',
+  'unauthorized',
   'invalid_response',
 ]);
 const PROPOSAL_STATUSES = Object.freeze(['pending', 'confirmed', 'discarded']);
@@ -179,47 +179,6 @@ function requireDateKey(value, label) {
     throw invalidBackup(`${label} ist ungültig.`);
   }
   return value;
-}
-
-function normalizeBaseUrl(value) {
-  if (typeof value !== 'string') {
-    throw invalidBackup('Basis-URL ist ungültig.');
-  }
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_BASE_URL_LENGTH) {
-    throw invalidBackup('Basis-URL ist ungültig.');
-  }
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw invalidBackup('Basis-URL ist ungültig.');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw invalidBackup('Basis-URL ist ungültig.');
-  }
-  if (!parsed.hostname) {
-    throw invalidBackup('Basis-URL ist ungültig.');
-  }
-  const normalized = trimmed.replace(/\/+$/, '');
-  if (normalized.length === 0 || normalized.length > MAX_BASE_URL_LENGTH) {
-    throw invalidBackup('Basis-URL ist ungültig.');
-  }
-  try {
-    const normalizedUrl = new URL(normalized);
-    if (
-      (normalizedUrl.protocol !== 'http:' && normalizedUrl.protocol !== 'https:') ||
-      !normalizedUrl.hostname
-    ) {
-      throw invalidBackup('Basis-URL ist ungültig.');
-    }
-  } catch (error) {
-    if (error?.code === 'INVALID_BACKUP') {
-      throw error;
-    }
-    throw invalidBackup('Basis-URL ist ungültig.');
-  }
-  return normalized;
 }
 
 function normalizeModel(value) {
@@ -483,7 +442,6 @@ function normalizeProposalItems(values, proposalIds) {
 function normalizeInferenceConfig(value) {
   const config = requireObject(value, 'KI-Konfiguration');
   return {
-    baseUrl: normalizeBaseUrl(config.baseUrl),
     model: normalizeModel(config.model),
     updatedAt: requireTimestamp(config.updatedAt, 'KI-Konfiguration-Zeitstempel'),
   };

@@ -55,6 +55,7 @@ describe('ChatTurn entity (FR-10, FR-12)', () => {
       'network',
       'timeout',
       'http',
+      'unauthorized',
       'invalid_response',
     ]);
     const base = { userMessageId: 1, targetDate: '2026-05-15' };
@@ -88,6 +89,17 @@ describe('ChatTurn entity (FR-10, FR-12)', () => {
     expect(dismissed.isDismissed()).toBe(true);
     expect(dismissed.isUnresolved()).toBe(false);
     expect(dismissed.canRetry()).toBe(true);
+
+    // FR-14: a failed turn can carry the unauthorized error kind.
+    const unauthorized = new ChatTurn({
+      ...base,
+      id: 3,
+      status: 'failed',
+      errorKind: 'unauthorized',
+      errorStatus: 401,
+    });
+    expect(unauthorized.errorKind).toBe('unauthorized');
+    expect(unauthorized.errorStatus).toBe(401);
   });
 
   it('validates target date, status and error kind and hydrates rows', () => {
@@ -252,6 +264,7 @@ describe('InferenceError entity (FR-10, FR-12, NFR-8)', () => {
       network: 'INFERENCE_NETWORK',
       timeout: 'INFERENCE_TIMEOUT',
       http: 'INFERENCE_HTTP',
+      unauthorized: 'INFERENCE_UNAUTHORIZED',
       invalid_response: 'INFERENCE_INVALID_RESPONSE',
     });
     for (const [kind, code] of Object.entries(CODE_BY_KIND)) {
@@ -279,5 +292,15 @@ describe('InferenceError entity (FR-10, FR-12, NFR-8)', () => {
     expect(withOptions.code).toBe('CUSTOM');
     expect(new InferenceError('http', { status: Number.NaN }).status).toBeNull();
     expect(new InferenceError('unknown-kind').code).toBe('INFERENCE_NETWORK');
+  });
+
+  it('maps unauthorized to INFERENCE_UNAUTHORIZED with the expired login message (FR-14)', () => {
+    const error = new InferenceError('unauthorized', { status: 401 });
+    expect(error.kind).toBe('unauthorized');
+    expect(error.code).toBe('INFERENCE_UNAUTHORIZED');
+    expect(error.status).toBe(401);
+    expect(error.message).toBe(
+      'Deine Anmeldung ist abgelaufen. Bitte melde dich erneut an.',
+    );
   });
 });

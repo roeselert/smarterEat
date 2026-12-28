@@ -205,14 +205,22 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
         'SELECT count(*)::int AS count FROM food_entry',
       );
 
-      const tokenPayload = "tok'\"ünïcode; DROP TABLE inference_config; --";
       const modelPayload = "mod'el; DELETE FROM profile; --";
       await providerConfiguration.saveConfiguration({
-        baseUrl: 'https://ai.example.test/v1',
-        token: tokenPayload,
         model: modelPayload,
       });
       const config = await providerConfiguration.getConfiguration();
+      const configColumns = (
+        await db.many(
+          `SELECT column_name
+           FROM information_schema.columns
+           WHERE table_name = 'inference_config'
+           ORDER BY ordinal_position`,
+        )
+      ).map((row) => row.column_name);
+      const configRow = await db.one(
+        'SELECT id, model FROM inference_config WHERE id = 1',
+      );
 
       const tables = (
         await db.many(
@@ -231,10 +239,12 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
         updated: { description: updated.description, kcal: updated.kcal },
         afterDelete: Number(afterDelete.count),
         config: {
-          apiToken: config.apiToken,
           model: config.model,
-          baseUrl: config.baseUrl,
+          hasBaseUrl: 'baseUrl' in config,
+          hasApiToken: 'apiToken' in config,
         },
+        configColumns,
+        configRow,
         tables,
         historyCount: history.length,
       };
@@ -256,9 +266,14 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
     });
     expect(result.afterDelete).toBe(3);
     expect(result.config).toEqual({
-      apiToken: "tok'\"ünïcode; DROP TABLE inference_config; --",
       model: "mod'el; DELETE FROM profile; --",
-      baseUrl: 'https://ai.example.test/v1',
+      hasBaseUrl: false,
+      hasApiToken: false,
+    });
+    expect(result.configColumns).toEqual(['id', 'model', 'updated_at']);
+    expect(result.configRow).toEqual({
+      id: 1,
+      model: "mod'el; DELETE FROM profile; --",
     });
     expect(result.tables).toEqual([
       'chat_message',
@@ -313,7 +328,18 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
         'SELECT version FROM schema_migration ORDER BY version',
       );
       const configRows = await db.many(
-        'SELECT id, base_url FROM inference_config ORDER BY id',
+        'SELECT id, model FROM inference_config ORDER BY id',
+      );
+      const legacyColumns = await db.many(
+        `SELECT column_name
+         FROM information_schema.columns
+         WHERE table_name = 'inference_config'
+           AND column_name IN ('base_url', 'api_token')`,
+      );
+      const errorKindConstraint = await db.one(
+        `SELECT pg_get_constraintdef(oid) AS definition
+         FROM pg_constraint
+         WHERE conname = 'chat_turn_error_kind_check'`,
       );
 
       let rollbackError = null;
@@ -360,6 +386,8 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
       return {
         migrationRows: migrationRows.map((row) => Number(row.version)),
         configRows,
+        legacyColumns,
+        errorKindConstraint: errorKindConstraint?.definition ?? null,
         rollbackError,
         afterRollback,
         committed: committed.map((row) => row.content),
@@ -369,9 +397,9 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
     });
 
     expect(result.migrationRows).toEqual([1, 2]);
-    expect(result.configRows).toEqual([
-      { id: 1, base_url: 'https://router.huggingface.co/v1' },
-    ]);
+    expect(result.configRows).toEqual([{ id: 1, model: '' }]);
+    expect(result.legacyColumns).toEqual([]);
+    expect(result.errorKindConstraint).toContain('unauthorized');
     expect(result.rollbackError).toBe('erzwungener Fehler');
     expect(result.afterRollback).toEqual({ messages: 0, turns: 0 });
     expect(result.committed).toEqual(['bleibt']);
@@ -419,8 +447,6 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
       });
       const providerConfiguration = createProviderConfiguration({ db });
       await providerConfiguration.saveConfiguration({
-        baseUrl: 'https://ai.example.test/v1',
-        token: 'token-proposal',
         model: 'model-proposal',
       });
       const fixedNow = () => new Date('2026-05-15T10:00:00Z');
@@ -442,6 +468,7 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
         dailyLog: dayLog,
         providerConfiguration,
         inferenceClient,
+        accessTokenProvider: async () => 'token-proposal',
         now: fixedNow,
       });
 
@@ -621,8 +648,6 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
       });
       const providerConfiguration = createProviderConfiguration({ db });
       await providerConfiguration.saveConfiguration({
-        baseUrl: 'https://ai.example.test/v1',
-        token: 'token-manual',
         model: 'model-manual',
       });
       const fixedNow = () => new Date('2026-05-15T10:00:00Z');
@@ -636,6 +661,7 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
             throw new Error('Netzwerkfehler');
           },
         },
+        accessTokenProvider: async () => 'token-manual',
         now: fixedNow,
       });
 

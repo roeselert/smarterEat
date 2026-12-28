@@ -1,16 +1,17 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import {
+  FIXED_INFERENCE_URL,
   PROFILE_MALE,
   addManualTodayEntry,
   addPastEntry,
-  aiBaseUrl,
   completeProfileGate,
   configureAi,
   fillManualFallback,
   horizontalOverflow,
   installAiStub,
   installDiagnostics,
+  installSettingsLoadWatcher,
   navigate,
   openApp,
   openConfiguredChat,
@@ -21,7 +22,13 @@ import {
   startAppWithProfile,
   waitForChatMessages,
   waitForServiceWorker,
+  waitForSettingsLoaded,
 } from '../helpers/app.js';
+import {
+  OAUTH_AUTHORIZE_RE,
+  openLoginGate,
+  setupTestAuth,
+} from '../helpers/auth.js';
 
 async function seriousViolations(page) {
   const results = await new AxeBuilder({ page }).analyze();
@@ -74,6 +81,122 @@ async function tabToSelector(page, selector, { maxPresses = 160 } = {}) {
 }
 
 test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
+  test('NFR-5/FR-2: login gate idle/loading states pass axe, keyboard login/logout works and 360px has no overflow', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await openLoginGate(page);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await expect(
+      page.getByRole('heading', { name: 'Anmeldung erforderlich' }),
+    ).toBeVisible();
+    await expect(page.getByTestId('login-button')).toHaveText(
+      'Mit Hugging Face anmelden',
+    );
+    expect(
+      (await horizontalOverflow(page)).overflow,
+      'Horizontaler Überlauf am Login-Gate',
+    ).toBeLessThanOrEqual(0);
+    expect(
+      await seriousViolations(page),
+      'Axe serious/critical Verstöße am Login-Gate',
+    ).toEqual([]);
+
+    // Hold the authorize request so the loading state can be inspected.
+    let releaseAuthorize;
+    let markAuthorize;
+    const authorizeGate = new Promise((resolve) => {
+      releaseAuthorize = resolve;
+    });
+    const authorizeSeen = new Promise((resolve) => {
+      markAuthorize = resolve;
+    });
+    await page.route(OAUTH_AUTHORIZE_RE, async (route) => {
+      markAuthorize();
+      await authorizeGate;
+      await route.fallback();
+    });
+
+    await tabToTestId(page, 'login-button');
+    await page.keyboard.press('Enter');
+    await authorizeSeen;
+    await expect(page.getByTestId('login-status')).toHaveText(
+      'Anmeldung mit Hugging Face läuft …',
+    );
+    await expect(page.getByTestId('login-button')).toBeDisabled();
+    expect(
+      await seriousViolations(page),
+      'Axe serious/critical Verstöße im Ladezustand',
+    ).toEqual([]);
+    releaseAuthorize();
+
+    await expect(page.getByTestId('today-view')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByTestId('account-status')).toHaveText(
+      'Angemeldet als testnutzer',
+    );
+    await expect(page.getByTestId('logout-button')).toHaveText('Abmelden');
+    expect(
+      await seriousViolations(page),
+      'Axe serious/critical Verstöße nach Anmeldung',
+    ).toEqual([]);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await tabToTestId(page, 'logout-button');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('login-gate')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByTestId('login-button')).toBeEnabled();
+    await expect(page.getByTestId('today-view')).toHaveCount(0);
+  });
+
+  test('NFR-5/FR-2: login gate error and framed states are accessible and framed gate offers direct-tab link only', async ({
+    page,
+  }) => {
+    const { oauth } = await setupTestAuth(page, {
+      authenticated: false,
+      oauthOptions: { authorizeError: 'access_denied' },
+    });
+    await page.goto('./');
+    await expect(page.getByTestId('login-gate')).toBeVisible();
+    await page.getByTestId('login-button').click();
+    await expect(page.getByTestId('login-error')).toHaveText(
+      'Die Anmeldung wurde abgebrochen.',
+    );
+    await expect(page.getByTestId('login-gate')).toBeVisible();
+    expect(oauth.authorizeRequests).toHaveLength(1);
+    expect(
+      await seriousViolations(page),
+      'Axe serious/critical Verstöße am Login-Gate mit Fehler',
+    ).toEqual([]);
+
+    const framedPage = await page.context().newPage();
+    try {
+      await setupTestAuth(framedPage, { authenticated: false });
+      await framedPage.goto(
+        'http://127.0.0.1:4173/__test__/iframe-wrapper.html',
+      );
+      const frame = framedPage.frameLocator('iframe[data-testid="app-frame"]');
+      await expect(frame.getByTestId('login-gate')).toBeVisible();
+      await expect(frame.getByTestId('login-framed-guidance')).toHaveText(
+        'Bitte öffne smarterEat in einem neuen Tab, um dich anzumelden.',
+      );
+      const directLink = frame.getByTestId('login-open-direct');
+      await expect(directLink).toHaveText('In neuem Tab öffnen');
+      await expect(directLink).toHaveAttribute('target', '_blank');
+      await expect(directLink).toHaveAttribute('rel', 'noopener');
+      await expect(directLink).toHaveAttribute(
+        'href',
+        'http://127.0.0.1:4173/smarter-eat/',
+      );
+      await expect(frame.getByTestId('login-button')).toHaveCount(0);
+      expect(
+        await seriousViolations(framedPage),
+        'Axe serious/critical Verstöße im iframe-Login-Gate',
+      ).toEqual([]);
+    } finally {
+      await framedPage.close();
+    }
+  });
+
   test('NFR-5: German language, landmarks, labeled controls and no serious/critical axe violations across views', async ({
     page,
   }) => {
@@ -204,23 +327,20 @@ test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
     await expect(page.getByTestId('resting-energy')).toHaveText('1780 kcal');
   });
 
-  test('NFR-5: keyboard-only settings save, entry edit/delete and chat review actions', async ({
+  test('NFR-5: keyboard-only model settings save, entry edit/delete and chat review actions', async ({
     page,
   }) => {
-    // Settings save via keyboard navigation.
+    // Settings save via keyboard navigation (model-only form, fixed URL).
     await startAppWithProfile(page);
+    await installSettingsLoadWatcher(page);
     await tabToSelector(page, '[data-route="settings"]');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('inference-settings-form')).toBeVisible();
-    // Wait for the stored/default configuration to load before typing.
-    await expect(page.getByTestId('inference-base-url')).not.toHaveValue('');
-    const configuredBaseUrl = aiBaseUrl(page);
-    await tabToTestId(page, 'inference-base-url');
-    await page.keyboard.press('Control+A');
-    await page.keyboard.type(configuredBaseUrl);
-    await page.keyboard.press('Tab');
-    await page.keyboard.type('kb-token');
-    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('inference-fixed-url')).toHaveText(
+      FIXED_INFERENCE_URL,
+    );
+    await waitForSettingsLoaded(page);
+    await tabToTestId(page, 'inference-model');
     await page.keyboard.type('kb-model');
     await page.keyboard.press('Tab');
     expect(await activeTestId(page)).toBe('inference-save');
@@ -228,9 +348,7 @@ test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
     await expect(page.getByTestId('inference-status')).toHaveText(
       'Gespeichert. KI ist konfiguriert.',
     );
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(
-      configuredBaseUrl,
-    );
+    await expect(page.getByTestId('inference-model')).toHaveValue('kb-model');
 
     // Navigate to Today and review/confirm a proposal purely via keyboard.
     await tabToSelector(page, '[data-route="today"]');

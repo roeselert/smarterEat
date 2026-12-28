@@ -4,6 +4,7 @@ const CODE_BY_KIND = Object.freeze({
   network: 'INFERENCE_NETWORK',
   timeout: 'INFERENCE_TIMEOUT',
   http: 'INFERENCE_HTTP',
+  unauthorized: 'INFERENCE_UNAUTHORIZED',
   invalid_response: 'INFERENCE_INVALID_RESPONSE',
 });
 
@@ -13,6 +14,7 @@ const MESSAGE_BY_KIND = Object.freeze({
   network: 'Die KI-Anfrage ist fehlgeschlagen.',
   timeout: 'Die KI-Anfrage hat zu lange gedauert.',
   http: 'Die KI-Anfrage ist fehlgeschlagen.',
+  unauthorized: 'Deine Anmeldung ist abgelaufen. Bitte melde dich erneut an.',
   invalid_response: 'Die KI hat eine ungültige Antwort geliefert.',
 });
 

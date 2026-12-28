@@ -1,5 +1,9 @@
+import { createOAuthBrowser } from '../../hf-auth/boundary/oauth-browser.js';
+import { mountLoginGate } from '../../hf-auth/boundary/login-gate.js';
+import { mountAuthStatus } from '../../hf-auth/boundary/auth-status.js';
 import { createLocalDatabase } from '../../local-store/boundary/local-database.js';
 import { loadPGliteClass } from '../../local-store/boundary/pglite-loader.js';
+import { removeLegacyLocalData } from '../../local-store/boundary/legacy-data.js';
 import { createProfileManagement } from '../../profile/control/profile-management.js';
 import { mountProfileForm } from '../../profile/boundary/profile-form.js';
 import { createProviderConfiguration } from '../../inference-settings/control/provider-configuration.js';
@@ -41,15 +45,131 @@ function renderStartupError(root) {
   root.replaceChildren(section);
 }
 
-export async function startApp({ root = document.getElementById('app') } = {}) {
+function safeConsumeNotice(auth) {
+  try {
+    return auth.consumeNotice?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeIsFramed(auth) {
+  try {
+    return Boolean(auth.isFramed?.());
+  } catch {
+    return false;
+  }
+}
+
+function safeDirectUrl(auth) {
+  try {
+    const url = auth.getDirectAppUrl?.();
+    return url || './';
+  } catch {
+    return './';
+  }
+}
+
+function reloadToBaseUrl(auth) {
+  const location = globalThis.location;
+  if (!location) {
+    return;
+  }
+  let baseUrl;
+  try {
+    baseUrl = auth.getAppBaseUrl?.() ?? '';
+  } catch {
+    baseUrl = '';
+  }
+  if (!baseUrl && typeof location.origin === 'string' && typeof location.pathname === 'string') {
+    baseUrl = `${location.origin}${location.pathname}`;
+  }
+  if (baseUrl && typeof location.replace === 'function') {
+    location.replace(baseUrl);
+  } else if (typeof location.reload === 'function') {
+    location.reload();
+  }
+}
+
+export async function startApp({ root = document.getElementById('app'), auth = null } = {}) {
   if (!root) {
     throw new Error('App-Wurzelelement fehlt.');
   }
 
-  const db = await createLocalDatabase({
-    PGliteClass: await loadPGliteClass(),
-    dataDir: 'idb://smarter-eat',
+  const authBoundary = auth ?? createOAuthBrowser();
+
+  let session = null;
+  let authError = null;
+  try {
+    session = await authBoundary.handleCallbackIfPresent();
+  } catch (error) {
+    authError = error;
+  }
+  if (!session && !authError) {
+    try {
+      session = authBoundary.restoreSession();
+    } catch (error) {
+      authError = error;
+    }
+  }
+
+  if (!session) {
+    let gateError = authError;
+    if (!gateError) {
+      try {
+        authBoundary.resolveConfig();
+      } catch (error) {
+        gateError = error;
+      }
+    }
+    const notice = safeConsumeNotice(authBoundary);
+    mountLoginGate(root, {
+      framed: safeIsFramed(authBoundary),
+      directUrl: safeDirectUrl(authBoundary),
+      error: gateError,
+      notice,
+      onLogin: async () => {
+        await authBoundary.startLogin();
+      },
+    });
+    return;
+  }
+
+  let ending = false;
+  let db = null;
+  authBoundary.setOnSessionEnded?.(() => {
+    if (ending) {
+      return;
+    }
+    ending = true;
+    const closePromise =
+      db && typeof db.close === 'function' ? Promise.resolve(db.close()) : Promise.resolve();
+    closePromise
+      .catch(() => {})
+      .finally(() => {
+        reloadToBaseUrl(authBoundary);
+      });
   });
+
+  try {
+    await removeLegacyLocalData();
+  } catch {
+    // Legacy cleanup is best-effort.
+  }
+
+  const PGliteClass = await loadPGliteClass();
+  db = await createLocalDatabase({
+    PGliteClass,
+    dataDir: typeof session.dataDir === 'function' ? session.dataDir() : session.dataDir,
+  });
+  if (ending) {
+    try {
+      await db.close();
+    } catch {
+      // Session already ended; closing is best-effort.
+    }
+    return;
+  }
 
   const profileManagement = createProfileManagement({ db });
   const providerConfiguration = createProviderConfiguration({ db });
@@ -61,6 +181,14 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
     dailyLog: dayLog,
     providerConfiguration,
     inferenceClient,
+    accessTokenProvider: async () => authBoundary.getAccessToken(),
+    onAuthExpired: () => {
+      try {
+        authBoundary.clearSession?.('unauthorized');
+      } catch {
+        // Session expiry handling is best-effort.
+      }
+    },
   });
 
   root.replaceChildren();
@@ -87,7 +215,18 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
   pwaStatus.dataset.testid = 'pwa-status';
   pwaStatus.setAttribute('role', 'status');
   statusGroup.append(networkStatus, pwaStatus);
-  titleRow.append(title, statusGroup);
+
+  const accountHost = document.createElement('div');
+  accountHost.className = 'account-host';
+  mountAuthStatus(accountHost, {
+    session,
+    user: session.user,
+    onLogout: async () => {
+      authBoundary.logout?.();
+    },
+  });
+
+  titleRow.append(title, statusGroup, accountHost);
 
   const nav = document.createElement('nav');
   nav.className = 'app-nav';

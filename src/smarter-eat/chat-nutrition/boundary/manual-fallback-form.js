@@ -11,7 +11,7 @@ const ERROR_MESSAGES = Object.freeze({
   PROPOSAL_ALREADY_RESOLVED: 'Der Vorschlag ist bereits abgeschlossen.',
   MANUAL_ENTRY_NOT_ALLOWED: 'Eine manuelle Erfassung ist derzeit nicht möglich.',
   INFERENCE_UNCONFIGURED:
-    'Die KI ist nicht konfiguriert. Bitte URL, Token und Modell in den Einstellungen speichern oder Einträge manuell erfassen.',
+    'Die KI ist nicht konfiguriert. Bitte speichere ein Modell in den Einstellungen oder erfasse Einträge manuell.',
   INFERENCE_OFFLINE:
     'Du bist offline. Die KI ist nicht erreichbar; du kannst Einträge manuell erfassen.',
   INFERENCE_NETWORK:
@@ -20,6 +20,8 @@ const ERROR_MESSAGES = Object.freeze({
     'Die KI-Anfrage hat zu lange gedauert. Bitte erneut versuchen oder Einträge manuell erfassen.',
   INFERENCE_HTTP:
     'Die KI-Anfrage ist fehlgeschlagen. Bitte erneut versuchen oder Einträge manuell erfassen.',
+  INFERENCE_UNAUTHORIZED:
+    'Deine Anmeldung ist abgelaufen. Bitte melde dich erneut an.',
   INFERENCE_INVALID_RESPONSE:
     'Die KI-Anfrage ist fehlgeschlagen. Bitte erneut versuchen oder Einträge manuell erfassen.',
   INVALID_DATE: 'Bitte wähle ein gültiges Datum.',
@@ -53,6 +55,9 @@ export function chatErrorMessage(error) {
   if (error.kind === 'timeout') {
     return ERROR_MESSAGES.INFERENCE_TIMEOUT;
   }
+  if (error.kind === 'unauthorized') {
+    return ERROR_MESSAGES.INFERENCE_UNAUTHORIZED;
+  }
   if (error.kind === 'http' || error.kind === 'network' || error.kind === 'invalid_response') {
     return ERROR_MESSAGES.INFERENCE_NETWORK;
   }
@@ -69,6 +74,7 @@ export function turnFailureMessage(turn) {
     timeout: 'INFERENCE_TIMEOUT',
     network: 'INFERENCE_NETWORK',
     http: 'INFERENCE_HTTP',
+    unauthorized: 'INFERENCE_UNAUTHORIZED',
     invalid_response: 'INFERENCE_INVALID_RESPONSE',
   };
   const code = codeByKind[turn.errorKind];

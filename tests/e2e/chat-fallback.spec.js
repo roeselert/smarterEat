@@ -13,7 +13,7 @@ import {
 } from '../helpers/app.js';
 
 const UNCONFIGURED_NOTICE =
-  'Die KI ist nicht konfiguriert. Bitte URL, Token und Modell in den Einstellungen speichern oder Einträge manuell erfassen.';
+  'Die KI ist nicht konfiguriert. Bitte speichere ein Modell in den Einstellungen oder erfasse Einträge manuell.';
 const OFFLINE_NOTICE =
   'Du bist offline. Die KI ist nicht erreichbar; du kannst Einträge manuell erfassen.';
 const FAILURE_MESSAGE =

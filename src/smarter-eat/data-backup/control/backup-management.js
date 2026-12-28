@@ -30,9 +30,7 @@ const SELECT_PROPOSAL_ITEMS =
   'SELECT id, proposal_id, kind, description, kcal, position FROM proposal_item ORDER BY proposal_id ASC, position ASC';
 
 const SELECT_INFERENCE_CONFIG =
-  'SELECT base_url, model, updated_at FROM inference_config WHERE id = 1';
-
-const SELECT_CURRENT_API_TOKEN = 'SELECT api_token FROM inference_config WHERE id = 1';
+  'SELECT model, updated_at FROM inference_config WHERE id = 1';
 
 const DELETE_EXISTING_DATA = Object.freeze([
   'DELETE FROM proposal_item',
@@ -70,10 +68,10 @@ const INSERT_PROPOSAL_ITEM =
   'INSERT INTO proposal_item (id, proposal_id, kind, description, kcal, position) VALUES ($1, $2, $3, $4, $5, $6)';
 
 const UPDATE_INFERENCE_CONFIG =
-  'UPDATE inference_config SET base_url = $1, model = $2, updated_at = $3 WHERE id = 1';
+  'UPDATE inference_config SET model = $1, updated_at = $2 WHERE id = 1';
 
 const INSERT_INFERENCE_CONFIG =
-  'INSERT INTO inference_config (id, base_url, api_token, model, updated_at) VALUES (1, $1, $2, $3, $4)';
+  'INSERT INTO inference_config (id, model, updated_at) VALUES (1, $1, $2)';
 
 const RESET_SEQUENCES = Object.freeze([
   "SELECT setval(pg_get_serial_sequence('day', 'id'), COALESCE((SELECT MAX(id) FROM day), 0) + 1, false)",
@@ -212,7 +210,6 @@ function mapInferenceConfigRow(row) {
     throw new Error('KI-Konfiguration fehlt.');
   }
   return {
-    baseUrl: row.base_url,
     model: row.model,
     updatedAt: toIsoTimestamp(row.updated_at),
   };
@@ -277,12 +274,8 @@ export function createBackupManagement({ db, now = () => new Date(), schemaVersi
 
     try {
       await db.transaction(async (tx) => {
-        const currentConfig = await tx.one(SELECT_CURRENT_API_TOKEN, []);
+        const currentConfig = await tx.one(SELECT_INFERENCE_CONFIG, []);
         const configExists = currentConfig !== null && currentConfig !== undefined;
-        const preservedToken =
-          configExists && typeof currentConfig.api_token === 'string'
-            ? currentConfig.api_token
-            : '';
 
         for (const statement of DELETE_EXISTING_DATA) {
           await tx.query(statement);
@@ -387,18 +380,9 @@ export function createBackupManagement({ db, now = () => new Date(), schemaVersi
 
         const config = data.inferenceConfig;
         if (configExists) {
-          await tx.query(UPDATE_INFERENCE_CONFIG, [
-            config.baseUrl,
-            config.model,
-            config.updatedAt,
-          ]);
+          await tx.query(UPDATE_INFERENCE_CONFIG, [config.model, config.updatedAt]);
         } else {
-          await tx.query(INSERT_INFERENCE_CONFIG, [
-            config.baseUrl,
-            preservedToken,
-            config.model,
-            config.updatedAt,
-          ]);
+          await tx.query(INSERT_INFERENCE_CONFIG, [config.model, config.updatedAt]);
         }
 
         for (const statement of RESET_SEQUENCES) {

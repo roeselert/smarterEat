@@ -1,11 +1,13 @@
 import { test, expect } from '@playwright/test';
 import {
-  TEST_AI_MODEL,
-  TEST_AI_TOKEN,
+  FIXED_CHAT_COMPLETIONS_URL,
+  TEST_ACCESS_TOKEN,
+  configureAi,
   getCspViolations,
+  gotoChatReady,
+  headerValue,
   installAiStub,
   installDiagnostics,
-  installExternalAiStub,
   navigate,
   openConfiguredChat,
   openSettings,
@@ -14,12 +16,44 @@ import {
   waitForChatMessages,
   waitForServiceWorker,
 } from '../helpers/app.js';
+import {
+  AUTH_SESSION_KEY,
+  dumpCookies,
+  dumpLocalStorage,
+  dumpSessionStorage,
+  scanCachesForStrings,
+  scanIndexedDbForStrings,
+} from '../helpers/auth.js';
 import { listRepoFiles, readRepoText } from '../helpers/repo.js';
 
 const RAW_MARKER = 'RAW_PROVIDER_SECRET_PAYLOAD_4711';
 
+const ALLOWED_URL_BY_FILE = new Map([
+  [
+    'src/smarter-eat/hf-auth/entity/oauth-config.js',
+    new Set([
+      'https://huggingface.co/oauth/authorize',
+      'https://huggingface.co/oauth/token',
+      'https://huggingface.co/oauth/userinfo',
+      'https://huggingface.co/oauth/revoke',
+    ]),
+  ],
+  [
+    'src/smarter-eat/chat-nutrition/boundary/inference-client.js',
+    new Set(['https://router.huggingface.co/v1/chat/completions']),
+  ],
+  [
+    'src/smarter-eat/inference-settings/entity/inference-config.js',
+    new Set(['https://router.huggingface.co/v1']),
+  ],
+  [
+    'src/smarter-eat/local-store/boundary/migrations.js',
+    new Set(['https://router.huggingface.co/v1']),
+  ],
+]);
+
 test.describe('Security, privacy and safe rendering', () => {
-  test('NFR-1: runtime source contains no external asset URLs, unsafe DOM sinks, eval or logging', async () => {
+  test('NFR-1/FR-2/FR-9: runtime source contains only fixed external endpoints, no unsafe DOM sinks, eval or logging', async () => {
     const scannedFiles = [
       'index.html',
       'manifest.webmanifest',
@@ -40,24 +74,72 @@ test.describe('Security, privacy and safe rendering', () => {
         /\beval\s*\(|new\s+Function\s*\(/,
       );
       expect(source, `${file} loggt in die Konsole`).not.toMatch(/console\.\w+\s*\(/);
-      for (const match of source.matchAll(/https?:\/\/[^\s'")<>]+/g)) {
+      expect(source, `${file} enthält client_secret`).not.toMatch(
+        /client_secret|clientSecret/i,
+      );
+      // The CSP connect-src allowlist names the two permitted hosts; exclude
+      // that meta tag from URL literal scanning. CSP exactness is asserted in
+      // app-shell.spec.js and space-deployment.spec.js.
+      const urlSource =
+        file === 'index.html'
+          ? source.replace(
+              /<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/i,
+              '',
+            )
+          : source;
+      for (const match of urlSource.matchAll(/https?:\/\/[^\s'")<>]+/g)) {
         urlFindings.push({ file, url: match[0] });
       }
     }
-    // Only the documented default HF base URL is allowed as a literal URL.
+
     expect(urlFindings.length).toBeGreaterThan(0);
     for (const finding of urlFindings) {
+      const allowed = ALLOWED_URL_BY_FILE.get(finding.file);
       expect(
-        finding.url,
-        `unerwartete externe URL in ${finding.file}`,
-      ).toMatch(/^https:\/\/router\.huggingface\.co\/v1$/);
+        allowed,
+        `unerwartete externe URL in ${finding.file}: ${finding.url}`,
+      ).toBeTruthy();
       expect(
-        ['src/smarter-eat/inference-settings/entity/inference-config.js',
-          'src/smarter-eat/local-store/boundary/migrations.js'],
-      ).toContain(finding.file);
+        allowed.has(finding.url),
+        `unerwartete externe URL in ${finding.file}: ${finding.url}`,
+      ).toBe(true);
     }
+    const oauthUrls = urlFindings.filter((finding) =>
+      finding.url.startsWith('https://huggingface.co/'),
+    );
+    expect(oauthUrls).toHaveLength(4);
+    expect(
+      [...new Set(oauthUrls.map((finding) => finding.file))],
+    ).toEqual(['src/smarter-eat/hf-auth/entity/oauth-config.js']);
+    const routerUrls = urlFindings.filter((finding) =>
+      finding.url.startsWith('https://router.huggingface.co/'),
+    );
+    expect(routerUrls.length).toBeGreaterThanOrEqual(3);
+    expect(
+      routerUrls.every((finding) =>
+        [
+          'src/smarter-eat/chat-nutrition/boundary/inference-client.js',
+          'src/smarter-eat/inference-settings/entity/inference-config.js',
+          'src/smarter-eat/local-store/boundary/migrations.js',
+        ].includes(finding.file),
+      ),
+    ).toBe(true);
+
+    // Legacy editable endpoint/token controls are gone from the runtime. The
+    // data-backup section intentionally explains in German that API tokens are
+    // not stored, so only the removed control hooks/labels are disallowed here.
+    const runtimeSource = scannedFiles.map((file) => readRepoText(file)).join('\n');
+    expect(runtimeSource).not.toMatch(
+      /inference-base-url|inference-token|inference-clear-token|Token löschen|Token gespeichert/,
+    );
+
     // No analytics/CDN/font references in static shell.
-    const shellSources = ['index.html', 'manifest.webmanifest', 'sw.js', 'styles/app.css']
+    const shellSources = [
+      'index.html',
+      'manifest.webmanifest',
+      'sw.js',
+      'styles/app.css',
+    ]
       .map((file) => readRepoText(file))
       .join('\n');
     expect(shellSources).not.toMatch(
@@ -65,110 +147,91 @@ test.describe('Security, privacy and safe rendering', () => {
     );
   });
 
-  test('NFR-1/FR-9: token goes only to the configured AI endpoint and never leaks to DOM, storage, cache, URL or console', async ({
+  test('NFR-1/FR-2/FR-9: session token goes only to the fixed router endpoint and never leaks to DOM, other storage, cache, URL or console', async ({
     page,
+    context,
   }) => {
-    const token = 'hf_security_secret_8642';
     const diagnostics = await installDiagnostics(page);
-    const stub = await installExternalAiStub(page);
+    const stub = await installAiStub(page);
+    stub.respondFixture('clarification.json');
     await startAppWithProfile(page);
     await waitForServiceWorker(page);
-    await openSettings(page);
-    await page.getByTestId('inference-base-url').fill('https://ai.example.test/v1');
-    await page.getByTestId('inference-token').fill(token);
-    await page.getByTestId('inference-model').fill(TEST_AI_MODEL);
-    await page.getByTestId('inference-save').click();
-    await expect(page.getByTestId('inference-status')).toHaveText(
-      'Gespeichert. KI ist konfiguriert.',
-    );
-    await navigate(page, 'today');
-    await expect(page.getByTestId('chat-input')).toBeEnabled();
+    await configureAi(page);
+    await gotoChatReady(page);
 
     await sendChatMessage(page, 'Ich hatte einen Apfel');
     await waitForChatMessages(page, 2);
-    await waitForServiceWorker(page);
 
     expect(stub.requests).toHaveLength(1);
     const aiRequest = stub.requests[0];
     expect(aiRequest.method).toBe('POST');
-    expect(aiRequest.url).toBe('https://ai.example.test/v1/chat/completions');
-    expect(aiRequest.url).not.toContain(token);
-    expect(aiRequest.headers.authorization).toBe(`Bearer ${token}`);
-    expect(aiRequest.bodyText).not.toContain(token);
-    expect(JSON.stringify(aiRequest.body)).not.toContain(token);
+    expect(aiRequest.url).toBe(FIXED_CHAT_COMPLETIONS_URL);
+    expect(aiRequest.url).not.toContain(TEST_ACCESS_TOKEN);
+    expect(headerValue(aiRequest, 'authorization')).toBe(
+      `Bearer ${TEST_ACCESS_TOKEN}`,
+    );
+    expect(aiRequest.bodyText).not.toContain(TEST_ACCESS_TOKEN);
+    expect(JSON.stringify(aiRequest.body)).not.toContain(TEST_ACCESS_TOKEN);
 
     const appOrigin = new URL(page.url()).origin;
-    const allowedOrigins = new Set([appOrigin, 'https://ai.example.test']);
+    const allowedOrigins = new Set([appOrigin, 'https://router.huggingface.co']);
     for (const request of diagnostics.requests) {
       const origin = new URL(request.url).origin;
       expect(
         allowedOrigins.has(origin),
         `unerwarteter Dritt-Origin: ${request.url}`,
       ).toBe(true);
-      expect(request.url).not.toContain(token);
+      expect(request.url).not.toContain(TEST_ACCESS_TOKEN);
       if (origin !== appOrigin) {
-        expect(request.url).toMatch(/^https:\/\/ai\.example\.test\/v1\/chat\/completions$/);
-      }
-      if (origin === appOrigin) {
+        expect(request.url).toMatch(
+          /^https:\/\/router\.huggingface\.co\/v1\/chat\/completions(?:\?.*)?$/,
+        );
+      } else {
         for (const [headerName, headerValue] of Object.entries(request.headers)) {
-          expect(headerName.toLowerCase(), 'Token im Header').not.toContain(token);
-          expect(String(headerValue)).not.toContain(token);
+          expect(headerName.toLowerCase(), 'Token im Header').not.toContain(
+            TEST_ACCESS_TOKEN,
+          );
+          expect(String(headerValue)).not.toContain(TEST_ACCESS_TOKEN);
         }
       }
     }
-    // Only POST/OPTIONS to the AI URL; no GET/preflight leak or CDN fetch.
     for (const request of diagnostics.requests.filter(
-      (entry) => new URL(entry.url).origin === 'https://ai.example.test',
+      (entry) => new URL(entry.url).origin === 'https://router.huggingface.co',
     )) {
       expect(['POST', 'OPTIONS']).toContain(request.method);
     }
 
-    expect(await page.locator('html').innerHTML()).not.toContain(token);
-    expect(await page.evaluate(() => document.body.innerText)).not.toContain(token);
-    await expect(page.getByTestId('inference-token')).toHaveCount(0);
+    expect(await page.locator('html').innerHTML()).not.toContain(TEST_ACCESS_TOKEN);
+    expect(await page.evaluate(() => document.body.innerText)).not.toContain(
+      TEST_ACCESS_TOKEN,
+    );
+    expect(page.url()).not.toContain(TEST_ACCESS_TOKEN);
 
-    const storageLeak = await page.evaluate((secret) => {
-      const flat = (storage) =>
-        Object.entries({ ...storage })
-          .map(([key, value]) => `${key}=${value}`)
-          .join('\n');
-      return (
-        flat(localStorage).includes(secret) ||
-        flat(sessionStorage).includes(secret) ||
-        document.cookie.includes(secret)
-      );
-    }, token);
-    expect(storageLeak).toBe(false);
-
-    const cacheLeaks = await page.evaluate(async (secret) => {
-      const leaks = [];
-      for (const name of await caches.keys()) {
-        if (name.includes(secret)) {
-          leaks.push(`cache-name:${name}`);
-        }
-        const cache = await caches.open(name);
-        for (const request of await cache.keys()) {
-          if (request.url.includes(secret)) {
-            leaks.push(`url:${request.url}`);
-          }
-          const response = await cache.match(request);
-          if (response && (await response.clone().text()).includes(secret)) {
-            leaks.push(`body:${request.url}`);
-          }
-        }
+    expect(await dumpLocalStorage(page)).toEqual({});
+    expect(await dumpCookies(context)).toEqual([]);
+    const sessionEntries = await dumpSessionStorage(page);
+    const leakingSessionKeys = Object.entries(sessionEntries)
+      .filter(([, value]) => String(value).includes(TEST_ACCESS_TOKEN))
+      .map(([key]) => key);
+    expect(leakingSessionKeys).toEqual([AUTH_SESSION_KEY]);
+    for (const key of Object.keys(sessionEntries)) {
+      if (key !== AUTH_SESSION_KEY) {
+        expect(sessionEntries[key], `Token in sessionStorage ${key}`).not.toContain(
+          TEST_ACCESS_TOKEN,
+        );
       }
-      return leaks;
-    }, token);
-    expect(cacheLeaks).toEqual([]);
+    }
 
-    expect(diagnostics.consoleText()).not.toContain(token);
-    expect(JSON.stringify(diagnostics.pageErrors)).not.toContain(token);
+    expect(await scanIndexedDbForStrings(page, [TEST_ACCESS_TOKEN])).toEqual([]);
+    expect(await scanCachesForStrings(page, [TEST_ACCESS_TOKEN])).toEqual([]);
+    expect(diagnostics.consoleText()).not.toContain(TEST_ACCESS_TOKEN);
+    expect(JSON.stringify(diagnostics.pageErrors)).not.toContain(TEST_ACCESS_TOKEN);
     await expect(page.getByTestId('network-status')).toHaveText('Online');
     expect(diagnostics.pageErrors).toEqual([]);
     expect(await getCspViolations(page)).toEqual([]);
   });
 
-  test('NFR-8/NFR-1: provider error body, token and stack details are never exposed; prior state stays intact', async ({
+  test('NFR-8/NFR-1: provider error body, session token and stack details are never exposed; prior state stays intact', async ({
     page,
   }) => {
     const diagnostics = await installDiagnostics(page);
@@ -178,7 +241,7 @@ test.describe('Security, privacy and safe rendering', () => {
       JSON.stringify({
         secret: RAW_MARKER,
         stack: 'Error: internal stack trace',
-        token: TEST_AI_TOKEN,
+        token: TEST_ACCESS_TOKEN,
       }),
     );
     await openConfiguredChat(page);
@@ -196,7 +259,7 @@ test.describe('Security, privacy and safe rendering', () => {
     const htmlContent = await page.locator('html').innerHTML();
     for (const sensitive of [
       RAW_MARKER,
-      TEST_AI_TOKEN,
+      TEST_ACCESS_TOKEN,
       'internal stack trace',
       'INFERENCE_HTTP',
       'Error:',
@@ -214,11 +277,11 @@ test.describe('Security, privacy and safe rendering', () => {
     await page.getByTestId('manual-save').click();
     await expect(page.getByTestId('food-list')).toContainText('Gültiger Eintrag');
     await expect(page.getByTestId('intake')).toHaveText('123 kcal');
-    expect(diagnostics.consoleText()).not.toContain(TEST_AI_TOKEN);
+    expect(diagnostics.consoleText()).not.toContain(TEST_ACCESS_TOKEN);
     expect(diagnostics.consoleText()).not.toContain(RAW_MARKER);
   });
 
-  test('NFR-1: CSP blocks inline script injection and normal app flows produce no CSP violations', async ({
+  test('NFR-1/FR-2: CSP blocks inline script injection and normal app flows produce no CSP violations', async ({
     page,
   }) => {
     const diagnostics = await installDiagnostics(page);
@@ -248,7 +311,7 @@ test.describe('Security, privacy and safe rendering', () => {
     expect(diagnostics.pageErrors).toEqual([]);
   });
 
-  test('NFR-1/NFR-8: error-free German validation errors produce no pageerrors and keep previous data', async ({
+  test('NFR-1/NFR-8: German validation errors produce no pageerrors and keep previous data', async ({
     page,
   }) => {
     const diagnostics = await installDiagnostics(page);
@@ -282,12 +345,10 @@ test.describe('Security, privacy and safe rendering', () => {
     );
 
     await openSettings(page);
-    await page.getByTestId('inference-base-url').fill('not-a-url');
-    await page.getByTestId('inference-model').fill(TEST_AI_MODEL);
-    await page.getByTestId('inference-token').fill(TEST_AI_TOKEN);
+    await page.getByTestId('inference-model').fill('x'.repeat(201));
     await page.getByTestId('inference-save').click();
     await expect(page.getByTestId('inference-error')).toHaveText(
-      'Bitte gib eine gültige HTTP- oder HTTPS-Basis-URL ein.',
+      'Bitte gib ein Modell an (maximal 200 Zeichen).',
     );
     await expect(page.getByTestId('inference-status')).toHaveText(
       'KI ist nicht konfiguriert.',

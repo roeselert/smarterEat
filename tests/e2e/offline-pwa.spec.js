@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
+  FIXED_INFERENCE_URL,
   FIXED_NOW,
   PROFILE_MALE,
   TODAY_GERMAN,
@@ -22,6 +23,12 @@ import {
   waitForServiceWorker,
 } from '../helpers/app.js';
 import {
+  TEST_ACCESS_TOKEN,
+  ensureTestAuth,
+  scanCachesForStrings,
+  setupTestAuth,
+} from '../helpers/auth.js';
+import {
   listRepoFiles,
   readPngDimensions,
   readRepoText,
@@ -38,7 +45,7 @@ function parsePrecacheUrls() {
 }
 
 test.describe('Offline PWA, service worker cache and manifest', () => {
-  test('FR-15/NFR-6: manifest, PNG icons and precache list cover all runtime assets', async ({
+  test('FR-15/NFR-6: manifest, PNG icons and precache list cover all runtime assets including hf-auth', async ({
     page,
     context,
   }) => {
@@ -72,7 +79,7 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
       expect(response.headers()['content-type']).toContain('image/png');
     }
 
-    // Every runtime asset is listed for atomic precache.
+    // Every runtime asset is listed for atomic precache (FR-15/NFR-6).
     const precacheUrls = parsePrecacheUrls();
     const runtimePaths = [
       'index.html',
@@ -86,9 +93,31 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
       .map((relative) => relative.replace(/^\.\//, ''))
       .sort();
     expect(precachePaths).toEqual(runtimePaths);
+    expect(precachePaths).toContain(
+      'src/smarter-eat/hf-auth/boundary/oauth-browser.js',
+    );
+    expect(precachePaths).toContain('src/smarter-eat/hf-auth/boundary/login-gate.js');
+    expect(precachePaths).toContain('src/smarter-eat/hf-auth/boundary/session-store.js');
+    expect(precachePaths).toContain('src/smarter-eat/hf-auth/control/oauth-flow.js');
+    expect(precachePaths).toContain('src/smarter-eat/hf-auth/control/pkce.js');
+    expect(precachePaths).toContain(
+      'src/smarter-eat/data-backup/entity/backup-document.js',
+    );
+    expect(precachePaths).toContain(
+      'src/smarter-eat/data-backup/control/backup-management.js',
+    );
+    expect(precachePaths).toContain(
+      'src/smarter-eat/data-backup/boundary/backup-section.js',
+    );
+    expect(precacheUrls.every((url) => url.startsWith('./'))).toBe(true);
+    for (const url of precacheUrls) {
+      expect(url).not.toMatch(
+        /huggingface\.co|\/oauth\/|chat\/completions/i,
+      );
+    }
 
     const sw = readRepoText('sw.js');
-    expect(sw).toMatch(/const CACHE_VERSION = 'v\d+';/);
+    expect(sw).toContain("const CACHE_VERSION = 'v5';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     expect(sw).toContain('caches');
     expect(sw).toContain('.open(CACHE_NAME)');
@@ -99,8 +128,12 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     expect(sw).toContain('url.origin !== self.location.origin');
     expect(sw).toContain("url.pathname.endsWith('/chat/completions')");
     expect(sw).toContain('cache.match(APP_SHELL_URL)');
+    expect(sw).not.toMatch(
+      /https:\/\/(?:huggingface|router\.huggingface)\.co/,
+    );
     expect(readRepoText('README.md')).toMatch(/CACHE_VERSION|cache version|Cache-Version/i);
 
+    await ensureTestAuth(page);
     await installClock(page, FIXED_NOW);
     await page.goto('./');
     await waitForServiceWorker(page);
@@ -109,22 +142,25 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     );
 
     const cacheName = serviceWorkerCacheName();
+    expect(cacheName).toBe('smarter-eat-shell-v5');
     const stored = await getStoredCacheUrls(page);
     expect(stored.names).toContain(cacheName);
+    expect(stored.names).not.toContain('smarter-eat-shell-v1');
     const cachedPaths = stored.entries[cacheName]
       .map((url) => new URL(url).pathname)
       .sort();
     expect(cachedPaths).toEqual(
-      precacheUrls
-        .map((relative) => new URL(relative, page.url()).pathname)
-        .sort(),
+      precacheUrls.map((relative) => new URL(relative, page.url()).pathname).sort(),
     );
-    expect(stored.entries[cacheName].every((url) =>
-      url.startsWith('http://127.0.0.1:4173/smarter-eat/'),
-    )).toBe(true);
+    expect(
+      stored.entries[cacheName].every((url) =>
+        url.startsWith('http://127.0.0.1:4173/smarter-eat/'),
+      ),
+    ).toBe(true);
+    expect(await scanCachesForStrings(page, [TEST_ACCESS_TOKEN])).toEqual([]);
   });
 
-  test('FR-15/FR-2: after SW activation offline reload and local data/history/profile work', async ({
+  test('FR-15/FR-2/NFR-4: after SW activation offline reload and local data/history/profile work', async ({
     page,
     context,
   }) => {
@@ -149,6 +185,7 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     await expect(page.getByTestId('intake')).toHaveText('150 kcal');
     await expect(page.getByTestId('network-status')).toHaveText('Offline');
     await expect(page.getByTestId('manual-fallback')).toBeVisible();
+    await expect(page.getByTestId('startup-error')).toHaveCount(0);
 
     // History and past-day mutations work offline.
     await openPastDay(page, '2026-05-14');
@@ -182,11 +219,12 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
       'Grundumsatz: 1320 kcal',
     );
 
-    // Settings open offline and show saved config.
+    // Settings open offline and show fixed URL and saved state.
     await openSettings(page);
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(
-      'https://router.huggingface.co/v1',
+    await expect(page.getByTestId('inference-fixed-url')).toHaveText(
+      FIXED_INFERENCE_URL,
     );
+    await expect(page.getByTestId('inference-model')).toHaveValue('');
     await expect(page.getByTestId('inference-status')).toHaveText(
       'KI ist nicht konfiguriert.',
     );
@@ -212,6 +250,27 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     // Past day kept its original snapshot (created before the offline profile edit).
     await expect(page.getByTestId('resting-energy')).toHaveText('1780 kcal');
     expect(diagnostics.pageErrors).toEqual([]);
+  });
+
+  test('FR-15/FR-2: offline reload without an active session in a new tab shows the login gate from cache', async ({
+    page,
+    context,
+  }) => {
+    await startAppWithProfile(page, PROFILE_MALE);
+    await waitForServiceWorker(page);
+    await setOffline(context, page, true);
+
+    const freshPage = await context.newPage();
+    try {
+      await setupTestAuth(freshPage, { authenticated: false });
+      await freshPage.goto('./');
+      await expect(freshPage.getByTestId('login-gate')).toBeVisible();
+      await expect(freshPage.getByTestId('login-button')).toBeVisible();
+      await expect(freshPage.getByTestId('today-view')).toHaveCount(0);
+      await expect(freshPage.getByTestId('startup-error')).toHaveCount(0);
+    } finally {
+      await freshPage.close();
+    }
   });
 
   test('FR-12/FR-15/C12: offline configured AI shows fallback, sends no queued request, and recovers online', async ({
@@ -265,14 +324,14 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     await expect(page.getByTestId('food-list')).toContainText('Offline Brot');
   });
 
-  test('FR-15/NFR-1: AI endpoint requests are never cached or intercepted by the service worker', async ({
+  test('FR-15/FR-2/NFR-1: AI OAuth and router requests are never cached or intercepted by the service worker', async ({
     page,
     context,
   }) => {
     const stub = await installAiStub(page);
     stub.respondFixture('clarification.json');
     await startAppWithProfile(page, PROFILE_MALE);
-    await configureAi(page, { token: 'hf_offline_cache_secret_123' });
+    await configureAi(page);
     await navigate(page, 'today');
     await waitForServiceWorker(page);
 
@@ -283,30 +342,62 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
     const stored = await getStoredCacheUrls(page);
     for (const urls of Object.values(stored.entries)) {
       for (const url of urls) {
-        expect(url).not.toMatch(/\/ai\/v1\//);
-        expect(url).not.toContain('/chat/completions');
-        expect(url).not.toContain('hf_offline_cache_secret_123');
+        expect(url).not.toContain('router.huggingface.co');
+        expect(url).not.toContain('huggingface.co/oauth');
+        expect(url).not.toMatch(/\/chat\/completions/);
+        expect(url).not.toContain(TEST_ACCESS_TOKEN);
+        expect(url.startsWith('http://127.0.0.1:4173/smarter-eat/')).toBe(true);
       }
     }
+    expect(await scanCachesForStrings(page, [TEST_ACCESS_TOKEN])).toEqual([]);
 
     // Remove the Playwright route stub so the offline request hits the real
     // service-worker/network path instead of being fulfilled by test tooling.
-    await page.unroute('**/ai/v1/chat/completions');
-    // A direct non-GET fetch to the AI endpoint is not served from cache offline.
+    await page.unroute(
+      /^https:\/\/router\.huggingface\.co\/v1\/chat\/completions(?:\?.*)?$/,
+    );
     await setOffline(context, page, true);
-    const directPost = await page.evaluate(async () => {
+
+    // Cross-origin router POST is not served from cache offline.
+    const directRouterPost = await page.evaluate(async () => {
       try {
-        const response = await fetch('./ai/v1/chat/completions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-        });
+        const response = await fetch(
+          'https://router.huggingface.co/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          },
+        );
         return { resolved: true, status: response.status };
       } catch (error) {
         return { resolved: false, error: String(error) };
       }
     });
-    expect(directPost.resolved).toBe(false);
+    expect(directRouterPost.resolved).toBe(false);
+
+    // Non-GET requests are bypassed by the service worker even for a cached
+    // same-origin path, while a GET of the same cached asset still works.
+    const directGet = await page.evaluate(async () => {
+      const response = await fetch(
+        './src/smarter-eat/app-shell/boundary/app-shell.js',
+      );
+      return { ok: response.ok, status: response.status };
+    });
+    expect(directGet.ok).toBe(true);
+
+    const directSameOriginPost = await page.evaluate(async () => {
+      try {
+        const response = await fetch(
+          './src/smarter-eat/app-shell/boundary/app-shell.js',
+          { method: 'POST', body: '{}' },
+        );
+        return { resolved: true, status: response.status };
+      } catch (error) {
+        return { resolved: false, error: String(error) };
+      }
+    });
+    expect(directSameOriginPost.resolved).toBe(false);
 
     // The cached index is still served for navigation fallback.
     await page.reload();

@@ -6,8 +6,12 @@
  * icons/, src/, or vendor/ changes, increment CACHE_VERSION below and update
  * PRECACHE_URLS when files are added or removed. Cache-first responses mean
  * clients keep the previous version until the cache name changes.
+ *
+ * OAuth endpoints on huggingface.co and inference requests to
+ * router.huggingface.co are cross-origin and are never intercepted or
+ * cached; tokens are never stored in the cache.
  */
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;
 const APP_SHELL_URL = './index.html';
 
@@ -20,12 +24,23 @@ const PRECACHE_URLS = [
   './src/smarter-eat/app-shell/boundary/app-shell.js',
   './src/smarter-eat/app-shell/boundary/app-cache.js',
   './src/smarter-eat/app-shell/boundary/pwa-registration.js',
-  './src/smarter-eat/data-backup/boundary/backup-section.js',
-  './src/smarter-eat/data-backup/control/backup-management.js',
   './src/smarter-eat/data-backup/entity/backup-document.js',
+  './src/smarter-eat/data-backup/control/backup-management.js',
+  './src/smarter-eat/data-backup/boundary/backup-section.js',
+  './src/smarter-eat/hf-auth/entity/auth-error.js',
+  './src/smarter-eat/hf-auth/entity/auth-session.js',
+  './src/smarter-eat/hf-auth/entity/oauth-config.js',
+  './src/smarter-eat/hf-auth/control/pkce.js',
+  './src/smarter-eat/hf-auth/control/oauth-flow.js',
+  './src/smarter-eat/hf-auth/control/session-lifecycle.js',
+  './src/smarter-eat/hf-auth/boundary/session-store.js',
+  './src/smarter-eat/hf-auth/boundary/oauth-browser.js',
+  './src/smarter-eat/hf-auth/boundary/login-gate.js',
+  './src/smarter-eat/hf-auth/boundary/auth-status.js',
   './src/smarter-eat/local-store/boundary/pglite-loader.js',
   './src/smarter-eat/local-store/boundary/local-database.js',
   './src/smarter-eat/local-store/boundary/migrations.js',
+  './src/smarter-eat/local-store/boundary/legacy-data.js',
   './src/smarter-eat/profile/entity/sex.js',
   './src/smarter-eat/profile/entity/goal-offset.js',
   './src/smarter-eat/profile/entity/profile-snapshot.js',
@@ -107,8 +122,8 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
 
   // Only same-origin GET requests are served by the app-shell cache.
-  // Non-GET requests (including AI POST requests), cross-origin requests, and
-  // AI endpoints always go straight to the network.
+  // Non-GET requests (including AI POST requests), cross-origin OAuth and
+  // inference requests, and AI endpoints always go straight to the network.
   if (request.method !== 'GET') {
     return;
   }

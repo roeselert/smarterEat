@@ -1,7 +1,7 @@
+import { INFERENCE_BASE_URL } from '../entity/inference-config.js';
+
 const ERROR_MESSAGES = Object.freeze({
-  INVALID_BASE_URL: 'Bitte gib eine gültige HTTP- oder HTTPS-Basis-URL ein.',
   INVALID_MODEL: 'Bitte gib ein Modell an (maximal 200 Zeichen).',
-  INVALID_TOKEN: 'Der API-Token ist zu lang (maximal 4096 Zeichen).',
 });
 
 export function settingsErrorMessage(error) {
@@ -28,7 +28,6 @@ export function mountInferenceSettingsForm(
   { providerConfiguration, onSaved = async () => {} } = {},
 ) {
   let disposed = false;
-  let clearTokenFlag = false;
   container.replaceChildren();
 
   const section = document.createElement('section');
@@ -40,24 +39,22 @@ export function mountInferenceSettingsForm(
 
   const privacyNote = document.createElement('p');
   privacyNote.textContent =
-    'Basis-URL, Token und Modell werden nur lokal gespeichert und nur für KI-Anfragen an die konfigurierte Basis-URL verwendet.';
+    'Die Basis-URL ist fest auf den Hugging Face Router eingestellt. KI-Anfragen verwenden das angemeldete Hugging-Face-Konto (Sitzungs-Token); nur das Modell wird lokal gespeichert.';
   section.append(privacyNote);
+
+  const fixedUrlRow = document.createElement('p');
+  fixedUrlRow.className = 'fixed-url-row';
+  const fixedUrlLabel = document.createElement('span');
+  fixedUrlLabel.textContent = 'Basis-URL (fest): ';
+  const fixedUrlValue = document.createElement('code');
+  fixedUrlValue.dataset.testid = 'inference-fixed-url';
+  fixedUrlValue.textContent = INFERENCE_BASE_URL;
+  fixedUrlRow.append(fixedUrlLabel, fixedUrlValue);
+  section.append(fixedUrlRow);
 
   const form = document.createElement('form');
   form.dataset.testid = 'inference-settings-form';
   form.noValidate = true;
-
-  const baseUrlInput = document.createElement('input');
-  baseUrlInput.id = 'inference-base-url';
-  baseUrlInput.type = 'url';
-  baseUrlInput.autocomplete = 'off';
-  baseUrlInput.dataset.testid = 'inference-base-url';
-
-  const tokenInput = document.createElement('input');
-  tokenInput.id = 'inference-token';
-  tokenInput.type = 'password';
-  tokenInput.autocomplete = 'off';
-  tokenInput.dataset.testid = 'inference-token';
 
   const modelInput = document.createElement('input');
   modelInput.id = 'inference-model';
@@ -65,11 +62,7 @@ export function mountInferenceSettingsForm(
   modelInput.autocomplete = 'off';
   modelInput.dataset.testid = 'inference-model';
 
-  form.append(
-    field('Basis-URL', baseUrlInput),
-    field('API-Token', tokenInput),
-    field('Modell', modelInput),
-  );
+  form.append(field('Modell', modelInput));
 
   const actions = document.createElement('div');
   actions.className = 'form-actions';
@@ -77,18 +70,13 @@ export function mountInferenceSettingsForm(
   saveButton.type = 'submit';
   saveButton.textContent = 'Speichern';
   saveButton.dataset.testid = 'inference-save';
-
-  const clearTokenButton = document.createElement('button');
-  clearTokenButton.type = 'button';
-  clearTokenButton.textContent = 'Token löschen';
-  clearTokenButton.dataset.testid = 'inference-clear-token';
-
-  actions.append(saveButton, clearTokenButton);
+  actions.append(saveButton);
   form.append(actions);
 
   const status = document.createElement('p');
   status.dataset.testid = 'inference-status';
   status.setAttribute('role', 'status');
+  status.textContent = 'KI ist nicht konfiguriert.';
 
   const errorOutput = document.createElement('p');
   errorOutput.dataset.testid = 'inference-error';
@@ -99,29 +87,9 @@ export function mountInferenceSettingsForm(
   container.append(section);
 
   function applyDisplay(display, configured) {
-    baseUrlInput.value = display.baseUrl;
     modelInput.value = display.model;
-    tokenInput.value = '';
-    clearTokenFlag = false;
-    tokenInput.placeholder = display.hasToken
-      ? 'Token gespeichert – leer lassen zum Beibehalten'
-      : 'API-Token';
     status.textContent = configured ? 'KI ist konfiguriert.' : 'KI ist nicht konfiguriert.';
   }
-
-  tokenInput.addEventListener('input', () => {
-    if (tokenInput.value.trim().length > 0) {
-      clearTokenFlag = false;
-      tokenInput.placeholder = 'Neuer Token wird beim Speichern übernommen';
-    }
-  });
-
-  clearTokenButton.addEventListener('click', () => {
-    clearTokenFlag = true;
-    tokenInput.value = '';
-    tokenInput.placeholder = 'Token wird beim Speichern gelöscht';
-    errorOutput.textContent = '';
-  });
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -131,10 +99,7 @@ export function mountInferenceSettingsForm(
     errorOutput.textContent = '';
     try {
       const saved = await providerConfiguration.saveConfiguration({
-        baseUrl: baseUrlInput.value,
         model: modelInput.value,
-        token: tokenInput.value,
-        clearToken: clearTokenFlag,
       });
       if (disposed) {
         return;

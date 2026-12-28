@@ -8,7 +8,8 @@
     "tests/**",
     "docs/**",
     "node_modules/**",
-    "_site/**"
+    "_site/**",
+    "dist/**"
   ],
   "reporters": ["console"],
   "absolute": false,

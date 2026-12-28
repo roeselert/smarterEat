@@ -20,10 +20,10 @@ const ERROR_MESSAGES = Object.freeze({
 const FALLBACK_ERROR_MESSAGE = 'Der Vorgang ist fehlgeschlagen. Bitte versuche es erneut.';
 
 const TOKEN_NOTE =
-  'Der API-Token wird aus Sicherheitsgründen nicht exportiert. Beim Import bleibt der aktuell gespeicherte Token erhalten, während Basis-URL und Modell aus der Sicherung übernommen werden. Auf einem anderen Gerät musst du den Token in den Einstellungen erneut eingeben.';
+  'API-Token und Basis-URL werden in dieser App nicht gespeichert und sind nicht Teil der Sicherung. Die Sicherung enthält nur das gespeicherte KI-Modell; der Sitzungs-Token deines Hugging-Face-Kontos wird weder exportiert noch importiert. Auf einem anderen Gerät musst du dich erneut bei Hugging Face anmelden.';
 
 const CONFIRMATION_WARNING =
-  'Alle vorhandenen Daten werden durch die Sicherung ersetzt. Der aktuelle API-Token bleibt erhalten.';
+  'Alle vorhandenen Daten werden durch die Sicherung ersetzt. API-Token und Basis-URL sind nicht Teil der Sicherung; der Sitzungs-Token deines Hugging-Face-Kontos bleibt erhalten.';
 
 function fileError(code) {
   const error = new Error(ERROR_MESSAGES[code] ?? FALLBACK_ERROR_MESSAGE);

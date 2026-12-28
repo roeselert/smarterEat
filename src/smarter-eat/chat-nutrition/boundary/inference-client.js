@@ -1,5 +1,7 @@
 import { InferenceError } from '../entity/inference-error.js';
 
+const FIXED_CHAT_COMPLETIONS_URL = 'https://router.huggingface.co/v1/chat/completions';
+
 function isConfigured(config) {
   if (!config) {
     return false;
@@ -7,27 +9,22 @@ function isConfigured(config) {
   if (typeof config.isConfigured === 'function') {
     return config.isConfigured();
   }
-  return (
-    typeof config.baseUrl === 'string' &&
-    config.baseUrl.length > 0 &&
-    typeof config.apiToken === 'string' &&
-    config.apiToken.length > 0 &&
-    typeof config.model === 'string' &&
-    config.model.length > 0
-  );
+  return typeof config.model === 'string' && config.model.length > 0;
 }
 
-function resolveUrl(config) {
-  if (typeof config.chatCompletionsUrl === 'function') {
-    return config.chatCompletionsUrl();
-  }
-  return `${String(config.baseUrl).replace(/\/+$/, '')}/chat/completions`;
+function hasAccessToken(accessToken) {
+  return typeof accessToken === 'string' && accessToken.trim().length > 0;
 }
 
 export function createInferenceClient({ fetchImpl = null, timeoutMs = 30000 } = {}) {
   const fetchFn = fetchImpl ?? ((...args) => globalThis.fetch(...args));
 
-  async function sendChatCompletion({ config, messages, isOnline } = {}) {
+  async function sendChatCompletion({
+    config,
+    messages,
+    isOnline,
+    accessToken,
+  } = {}) {
     const online =
       isOnline === undefined
         ? globalThis.navigator?.onLine !== false
@@ -38,8 +35,10 @@ export function createInferenceClient({ fetchImpl = null, timeoutMs = 30000 } = 
     if (!isConfigured(config)) {
       throw new InferenceError('unconfigured');
     }
+    if (!hasAccessToken(accessToken)) {
+      throw new InferenceError('unauthorized');
+    }
 
-    const url = resolveUrl(config);
     const controller = new AbortController();
     let timerId = null;
     let timedOut = false;
@@ -53,11 +52,11 @@ export function createInferenceClient({ fetchImpl = null, timeoutMs = 30000 } = 
 
     const fetchPromise = Promise.resolve()
       .then(() =>
-        fetchFn(url, {
+        fetchFn(FIXED_CHAT_COMPLETIONS_URL, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${config.apiToken}`,
+            Authorization: `Bearer ${accessToken}`,
           },
           body: JSON.stringify({
             model: config.model,
@@ -77,6 +76,9 @@ export function createInferenceClient({ fetchImpl = null, timeoutMs = 30000 } = 
     try {
       const response = await Promise.race([fetchPromise, timeoutPromise]);
       if (!response || !response.ok) {
+        if (response?.status === 401) {
+          throw new InferenceError('unauthorized', { status: 401 });
+        }
         throw new InferenceError('http', { status: response?.status ?? null });
       }
       let data;

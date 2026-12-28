@@ -51,7 +51,13 @@ function createFakeClient() {
   };
 }
 
-async function createHarness({ configured = true, wrapDailyLog = null } = {}) {
+async function createHarness({
+  configured = true,
+  wrapDailyLog = null,
+  accessToken = 'test-session-token',
+  accessTokenProvider = null,
+  onAuthExpired = null,
+} = {}) {
   const testDb = await createTestDatabase();
   db = testDb;
   const profileManagement = createProfileManagement({ db: testDb });
@@ -64,22 +70,26 @@ async function createHarness({ configured = true, wrapDailyLog = null } = {}) {
   });
   const providerConfiguration = createProviderConfiguration({ db: testDb });
   if (configured) {
-    await providerConfiguration.saveConfiguration({
-      baseUrl: 'https://ai.example.test/v1',
-      model: 'test-model',
-      token: 'test-token',
-    });
+    await providerConfiguration.saveConfiguration({ model: 'test-model' });
   }
   let currentNow = new Date(DAY_ONE.getTime());
   const now = () => new Date(currentNow.getTime());
   const baseDayLog = createDayLog({ db: testDb, profileManagement, now });
   const dailyLog = wrapDailyLog ? wrapDailyLog(baseDayLog) : baseDayLog;
   const client = createFakeClient();
+  let tokenProvider = accessTokenProvider ?? (async () => accessToken);
+  let tokenProviderCalls = 0;
+  const wrappedAccessTokenProvider = async () => {
+    tokenProviderCalls += 1;
+    return tokenProvider();
+  };
   const chat = createChatConversation({
     db: testDb,
     dailyLog,
     providerConfiguration,
     inferenceClient: client,
+    accessTokenProvider: wrappedAccessTokenProvider,
+    onAuthExpired,
     now,
   });
   return {
@@ -89,6 +99,12 @@ async function createHarness({ configured = true, wrapDailyLog = null } = {}) {
     dayLog: baseDayLog,
     client,
     chat,
+    get tokenProviderCalls() {
+      return tokenProviderCalls;
+    },
+    setTokenProvider(nextProvider) {
+      tokenProvider = nextProvider;
+    },
     setNow(date) {
       currentNow = date;
     },
@@ -107,7 +123,7 @@ async function readRetentionSnapshot() {
       'SELECT sex, age_years, height_cm, weight_kg, goal_offset_kcal FROM profile ORDER BY id',
     ),
     config: await db.many(
-      'SELECT base_url, api_token, model FROM inference_config ORDER BY id',
+      'SELECT model, updated_at FROM inference_config ORDER BY id',
     ),
     days: await db.many(
       'SELECT day_date, profile_id, resting_energy_kcal FROM day ORDER BY id',
@@ -167,6 +183,23 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
         providerConfiguration: {},
       }),
     ).toThrow(TypeError);
+    expect(() =>
+      createChatConversation({
+        db: {},
+        dailyLog: {},
+        providerConfiguration: {},
+        inferenceClient: {},
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      createChatConversation({
+        db: {},
+        dailyLog: {},
+        providerConfiguration: {},
+        inferenceClient: { sendChatCompletion: async () => '' },
+        accessTokenProvider: 'not-a-function',
+      }),
+    ).toThrow(/accessTokenProvider/);
   });
 
   it('reports availability for unconfigured, offline and available states', async () => {
@@ -181,11 +214,7 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
     expect(state.retryableTurnId).toBeNull();
     expect(state.manualFallbackTurnId).toBeNull();
 
-    await unconfigured.providerConfiguration.saveConfiguration({
-      baseUrl: 'https://ai.example.test/v1',
-      model: 'm',
-      token: 't',
-    });
+    await unconfigured.providerConfiguration.saveConfiguration({ model: 'm' });
     state = await unconfigured.chat.loadState({ isOnline: false });
     expect(state.availability).toBe('offline');
     expect(state.canSend).toBe(false);
@@ -224,16 +253,17 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
     }
     await expect(
       unconfigured.chat.sendMessage('Hallo', { isOnline: true }),
-    ).rejects.toMatchObject({ code: 'INFERENCE_UNCONFIGURED' });
+    ).rejects.toMatchObject({
+      code: 'INFERENCE_UNCONFIGURED',
+      message:
+        'Die KI ist nicht konfiguriert. Bitte speichere ein Modell in den Einstellungen oder erfasse Einträge manuell.',
+    });
     expect(await countRows('chat_message')).toBe(0);
     expect(await countRows('chat_turn')).toBe(0);
     expect(unconfigured.client.calls).toHaveLength(0);
+    expect(unconfigured.tokenProviderCalls).toBe(0);
 
-    await unconfigured.providerConfiguration.saveConfiguration({
-      baseUrl: 'https://ai.example.test/v1',
-      model: 'm',
-      token: 't',
-    });
+    await unconfigured.providerConfiguration.saveConfiguration({ model: 'm' });
     await expect(
       unconfigured.chat.sendMessage('Hallo', { isOnline: false }),
     ).rejects.toMatchObject({ code: 'INFERENCE_OFFLINE' });
@@ -269,9 +299,11 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
     expect(harness.client.calls).toHaveLength(1);
     const call = harness.client.calls[0];
     expect(call.isOnline).toBe(true);
-    expect(call.config.baseUrl).toBe('https://ai.example.test/v1');
     expect(call.config.model).toBe('test-model');
-    expect(call.config.apiToken).toBe('test-token');
+    expect(call.config.baseUrl).toBeUndefined();
+    expect(call.config.apiToken).toBeUndefined();
+    expect(call.accessToken).toBe('test-session-token');
+    expect(harness.tokenProviderCalls).toBe(1);
     expect(call.messages[0].role).toBe('system');
     expect(call.messages[1]).toEqual({ role: 'user', content: 'Ich hatte Nudeln.' });
     expect(call.messages).toHaveLength(2);
@@ -309,6 +341,7 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
       dailyLog: harness.dayLog,
       providerConfiguration: harness.providerConfiguration,
       inferenceClient: harness.client,
+      accessTokenProvider: async () => 'reloaded-session-token',
       now: harness.now,
     });
     const restored = await reloaded.loadState({ isOnline: true });
@@ -1249,6 +1282,7 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
       dailyLog: harness.dayLog,
       providerConfiguration: harness.providerConfiguration,
       inferenceClient: harness.client,
+      accessTokenProvider: async () => 'test-session-token',
       now: harness.now,
     });
 
@@ -1296,14 +1330,121 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
       }
     }
 
-    await harness.providerConfiguration.saveConfiguration({
-      baseUrl: 'https://ai.example.test/v1',
-      model: 'test-model',
-      token: '',
-      clearToken: true,
-    });
+    // Model-only configuration: clearing the model makes the AI unconfigured.
+    await harness.db.query("UPDATE inference_config SET model = '' WHERE id = 1");
     const unconfiguredState = await harness.chat.clearHistory();
     expect(unconfiguredState.availability).toBe('unconfigured');
     expect(unconfiguredState.messages).toEqual([]);
+  });
+
+  it('requests a fresh session token per inference call and never persists it in the database (FR-12/NFR-1)', async () => {
+    const harness = await createHarness();
+    const tokens = ['first-session-token', 'second-session-token'];
+    harness.setTokenProvider(async () => tokens.shift());
+    harness.client.setResponder(async () => CLARIFICATION);
+
+    await harness.chat.sendMessage('Erste Nachricht', { isOnline: true });
+    await harness.chat.sendMessage('Zweite Nachricht', { isOnline: true });
+
+    expect(harness.tokenProviderCalls).toBe(2);
+    expect(harness.client.calls.map((call) => call.accessToken)).toEqual([
+      'first-session-token',
+      'second-session-token',
+    ]);
+
+    for (const table of ['chat_message', 'chat_turn', 'inference_config', 'profile', 'day']) {
+      const rows = await db.many(`SELECT * FROM ${table}`);
+      const serialized = JSON.stringify(rows);
+      expect(serialized).not.toContain('first-session-token');
+      expect(serialized).not.toContain('second-session-token');
+    }
+  });
+
+  it('maps token provider errors and missing tokens to unauthorized failed turns and calls onAuthExpired once after persistence (FR-14)', async () => {
+    const expiredCalls = [];
+    const harness = await createHarness({
+      accessTokenProvider: async () => {
+        throw new Error('AUTH_EXPIRED');
+      },
+      onAuthExpired: async () => {
+        const turn = await db.one('SELECT * FROM chat_turn ORDER BY id DESC LIMIT 1');
+        expiredCalls.push(turn);
+      },
+    });
+
+    const state = await harness.chat.sendMessage('Abgelaufene Sitzung', { isOnline: true });
+    expect(state.isLatestTurnFailed).toBe(true);
+    const latest = state.latestTurn;
+    expect(latest.status).toBe('failed');
+    expect(latest.errorKind).toBe('unauthorized');
+    expect(latest.errorStatus).toBeNull();
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0]).toMatchObject({ role: 'user', content: 'Abgelaufene Sitzung' });
+    expect(state.canSend).toBe(false);
+    expect(state.manualFallbackTurnId).toBe(latest.id);
+    expect(harness.client.calls).toHaveLength(0);
+    expect(harness.tokenProviderCalls).toBe(1);
+    expect(expiredCalls).toHaveLength(1);
+    expect(expiredCalls[0].status).toBe('failed');
+    expect(expiredCalls[0].error_kind).toBe('unauthorized');
+    expect(expiredCalls[0].id).toBe(latest.id);
+
+    // Missing/blank token is also treated as unauthorized.
+    const missing = await createHarness({ accessTokenProvider: async () => '   ' });
+    const missingState = await missing.chat.sendMessage('Leerer Token', { isOnline: true });
+    expect(missingState.latestTurn.errorKind).toBe('unauthorized');
+    expect(missing.client.calls).toHaveLength(0);
+  });
+
+  it('does not call onAuthExpired for non-auth failures, but calls it once for an inference 401 (FR-14)', async () => {
+    let expiredCount = 0;
+    const harness = await createHarness({
+      onAuthExpired: async () => {
+        expiredCount += 1;
+      },
+    });
+
+    for (const kind of ['http', 'network', 'timeout', 'invalid_response']) {
+      harness.client.setResponder(async () => {
+        throw new InferenceError(kind, kind === 'http' ? 403 : null);
+      });
+      const state = await harness.chat.sendMessage(`Fehler ${kind}`, { isOnline: true });
+      expect(state.latestTurn.errorKind).toBe(kind);
+      expect(expiredCount).toBe(0);
+      await harness.chat.dismissTurn(state.latestTurnId);
+    }
+
+    harness.client.setResponder(async () => {
+      throw new InferenceError('unauthorized', { status: 401 });
+    });
+    const unauthorizedState = await harness.chat.sendMessage('401 Fall', { isOnline: true });
+    expect(unauthorizedState.latestTurn.errorKind).toBe('unauthorized');
+    expect(unauthorizedState.latestTurn.errorStatus).toBe(401);
+    expect(expiredCount).toBe(1);
+    const stored = await db.one('SELECT * FROM chat_turn ORDER BY id DESC LIMIT 1');
+    expect(stored.error_kind).toBe('unauthorized');
+    expect(Number(stored.error_status)).toBe(401);
+  });
+
+  it('retries with a new session token and preserves retry success after re-login (FR-14)', async () => {
+    const harness = await createHarness();
+    harness.setTokenProvider(async () => {
+      throw new Error('AUTH_EXPIRED');
+    });
+    const failed = await harness.chat.sendMessage('Nochmal versuchen', { isOnline: true });
+    expect(failed.latestTurn.errorKind).toBe('unauthorized');
+    const turnId = failed.latestTurnId;
+
+    const tokens = ['fresh-session-token'];
+    harness.setTokenProvider(async () => tokens.shift());
+    harness.client.setResponder(async () => CLARIFICATION);
+    const retried = await harness.chat.retryTurn(turnId, { isOnline: true });
+
+    expect(retried.messages).toHaveLength(2);
+    expect(retried.messages.filter((message) => message.role === 'user')).toHaveLength(1);
+    expect(retried.latestTurn.status).toBe('answered');
+    expect(retried.latestTurn.errorKind).toBeNull();
+    expect(harness.client.calls).toHaveLength(1);
+    expect(harness.client.calls[0].accessToken).toBe('fresh-session-token');
   });
 });

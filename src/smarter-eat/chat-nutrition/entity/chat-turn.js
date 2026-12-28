@@ -5,6 +5,7 @@ const ERROR_KINDS = Object.freeze([
   'network',
   'timeout',
   'http',
+  'unauthorized',
   'invalid_response',
 ]);
 

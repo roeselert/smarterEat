@@ -2,27 +2,56 @@ import { test, expect } from '@playwright/test';
 import {
   PROFILE_MALE,
   configureAi,
-  fillProfileForm,
+  getCspViolations,
   gotoChatReady,
   installAiStub,
   installDiagnostics,
   navigate,
   selectHistoryDate,
+  startAppWithProfile,
 } from '../helpers/app.js';
-
-async function startAppRealClock(page) {
-  await page.goto('./');
-  await expect(page.getByTestId('profile-gate')).toBeVisible();
-  await fillProfileForm(page, PROFILE_MALE);
-  await page.getByTestId('profile-save').click();
-  await expect(page.getByTestId('today-view')).toBeVisible();
-  await expect(page.getByTestId('today-date')).toHaveText(/^\d{2}\.\d{2}\.\d{4}$/);
-}
+import {
+  ensureTestAuth,
+  installIdbJournal,
+  listIndexedDbNames,
+  readIdbJournal,
+  setupTestAuth,
+  signInThroughUi,
+} from '../helpers/auth.js';
 
 test.describe('Performance and responsiveness', () => {
-  test('NFR-3: cold-cache startup is interactive within 5s and DB init/migrations finish within 3s', async ({
+  test('NFR-3/FR-1/FR-2: login gate renders within 5s without PGlite or IndexedDB initialization', async ({
     page,
   }) => {
+    const diagnostics = await installDiagnostics(page);
+    await installIdbJournal(page);
+    await setupTestAuth(page, { authenticated: false });
+
+    const gateStart = Date.now();
+    await page.goto('./');
+    await expect(page.getByTestId('login-gate')).toBeVisible();
+    await expect(page.getByTestId('login-button')).toBeEnabled();
+    const gateMs = Date.now() - gateStart;
+    console.log(`[perf] login-gate-to-usable: ${gateMs} ms`);
+
+    expect(gateMs).toBeLessThan(5000);
+    expect(
+      diagnostics.requests.filter((request) =>
+        request.url.includes('/vendor/pglite/'),
+      ),
+    ).toEqual([]);
+    expect(await listIndexedDbNames(page)).toEqual([]);
+    expect(await readIdbJournal(page)).toEqual([]);
+    await expect(page.getByTestId('today-view')).toHaveCount(0);
+    await expect(page.getByTestId('profile-gate')).toHaveCount(0);
+  });
+
+  test('NFR-3/FR-4: authenticated startup is interactive within 5s and DB init/migrations finish within 3s', async ({
+    page,
+  }) => {
+    const diagnostics = await installDiagnostics(page);
+    await ensureTestAuth(page);
+
     const startupStart = Date.now();
     await page.goto('./');
     await expect(page.getByTestId('profile-gate')).toBeVisible();
@@ -30,7 +59,7 @@ test.describe('Performance and responsiveness', () => {
     const startupMs = Date.now() - startupStart;
     console.log(`[perf] startup-to-interactive: ${startupMs} ms`);
 
-    const dbInitMs = await page.evaluate(async () => {
+    const dbInit = await page.evaluate(async () => {
       const base = `${location.origin}/smarter-eat/src/smarter-eat`;
       const { createLocalDatabase } = await import(
         `${base}/local-store/boundary/local-database.js`
@@ -44,20 +73,36 @@ test.describe('Performance and responsiveness', () => {
         PGliteClass,
         dataDir: `idb://smarter-eat-perf-${crypto.randomUUID()}`,
       });
-      const migrations = await db.many('SELECT version FROM schema_migration');
+      const migrations = await db.many(
+        'SELECT version FROM schema_migration ORDER BY version',
+      );
+      const legacyColumns = await db.one(
+        `SELECT count(*)::int AS count
+         FROM information_schema.columns
+         WHERE table_name = 'inference_config'
+           AND column_name IN ('base_url', 'api_token')`,
+      );
       const elapsed = performance.now() - start;
       await db.close();
-      return { elapsed, migrationCount: migrations.length };
+      return {
+        elapsed,
+        versions: migrations.map((row) => Number(row.version)),
+        legacyColumnCount: Number(legacyColumns.count),
+      };
     });
-    console.log(`[perf] db-init+migrations: ${dbInitMs.elapsed.toFixed(1)} ms`);
+    console.log(`[perf] db-init+migrations: ${dbInit.elapsed.toFixed(1)} ms`);
 
     expect(startupMs).toBeLessThan(5000);
-    expect(dbInitMs.elapsed).toBeLessThan(3000);
-    expect(dbInitMs.migrationCount).toBeGreaterThanOrEqual(1);
+    expect(dbInit.elapsed).toBeLessThan(3000);
+    expect(dbInit.versions).toEqual([1, 2]);
+    expect(dbInit.legacyColumnCount).toBe(0);
+    expect(diagnostics.pageErrors).toEqual([]);
   });
 
   test('NFR-3: entry mutations and history refresh reflect within 1s', async ({ page }) => {
-    await startAppRealClock(page);
+    // Fake clock keeps the day deterministic; test-runner wall-clock timings
+    // still measure the real UI mutation latency.
+    await startAppWithProfile(page, PROFILE_MALE);
     await expect(page.getByTestId('manual-fallback')).toBeVisible();
 
     await page.getByTestId('manual-kind').selectOption('food');
@@ -114,14 +159,16 @@ test.describe('Performance and responsiveness', () => {
     expect(historyMs).toBeLessThan(1000);
   });
 
-  test('NFR-3: UI remains responsive while an AI request is pending', async ({ page }) => {
+  test('NFR-3/FR-12: UI remains responsive while an AI request is pending', async ({
+    page,
+  }) => {
     const diagnostics = await installDiagnostics(page);
-    await startAppRealClock(page);
-    await configureAi(page);
+    await startAppWithProfile(page);
     const stub = await installAiStub(page);
+    await configureAi(page);
+    await gotoChatReady(page);
     const held = stub.hold();
     const received = held.waitForRequest();
-    await gotoChatReady(page);
 
     await page.getByTestId('chat-input').fill('Langsame Anfrage');
     await page.getByTestId('chat-send').click();
@@ -146,6 +193,7 @@ test.describe('Performance and responsiveness', () => {
 
     await navigate(page, 'today');
     await expect(page.getByTestId('today-view')).toBeVisible();
+    await expect(page.getByTestId('chat-input')).toBeDisabled();
     await navigate(page, 'history');
     await expect(page.getByTestId('history-view')).toBeVisible();
 
@@ -155,7 +203,63 @@ test.describe('Performance and responsiveness', () => {
     expect(eventLoopMs).toBeLessThan(500);
     expect(navigationMs).toBeLessThan(1000);
     expect(diagnostics.pageErrors).toEqual([]);
+
+    // The pending request completes after navigation; returning to Today
+    // must show the persisted answer without blocking other views.
+    await navigate(page, 'today');
+    await expect(page.getByTestId('chat-view')).toBeVisible();
     held.release();
-    await page.waitForTimeout(100);
+    await expect
+      .poll(async () => {
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event('online'));
+        });
+        return page.getByTestId('chat-message').count();
+      })
+      .toBe(2);
+    await expect(page.getByTestId('chat-input')).toBeEnabled();
+    await expect(page.getByTestId('chat-message').nth(1)).toHaveAttribute(
+      'data-role',
+      'assistant',
+    );
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  test('NFR-3/FR-2: sign-in makes exactly one token and userinfo request and later navigation triggers no OAuth calls', async ({
+    page,
+  }) => {
+    const diagnostics = await installDiagnostics(page);
+    const { oauth } = await setupTestAuth(page, { authenticated: false });
+
+    await page.goto('./');
+    await expect(page.getByTestId('login-gate')).toBeVisible();
+    await signInThroughUi(page);
+    await expect(page.getByTestId('profile-gate')).toBeVisible();
+
+    expect(oauth.authorizeRequests).toHaveLength(1);
+    expect(oauth.tokenRequests).toHaveLength(1);
+    expect(oauth.userinfoRequests).toHaveLength(1);
+    expect(oauth.revokeRequests).toHaveLength(0);
+
+    for (const route of ['history', 'profile', 'settings', 'today']) {
+      await navigate(page, route);
+      await expect(page.getByTestId(
+        {
+          today: 'today-view',
+          history: 'history-view',
+          profile: 'profile-form',
+          settings: 'inference-settings-form',
+        }[route],
+      )).toBeVisible();
+    }
+
+    await page.reload();
+    await expect(page.getByTestId('today-view')).toBeVisible();
+    expect(oauth.authorizeRequests).toHaveLength(1);
+    expect(oauth.tokenRequests).toHaveLength(1);
+    expect(oauth.userinfoRequests).toHaveLength(1);
+    expect(oauth.revokeRequests).toHaveLength(0);
+    expect(diagnostics.pageErrors).toEqual([]);
+    expect(await getCspViolations(page)).toEqual([]);
   });
 });

@@ -27,7 +27,7 @@ const unsafeDomRules = {
 
 export default [
   {
-    ignores: ['node_modules/**', 'vendor/**', '_site/**', 'coverage/**', 'playwright-report/**', 'test-results/**'],
+    ignores: ['node_modules/**', 'vendor/**', '_site/**', 'dist/**', 'coverage/**', 'playwright-report/**', 'test-results/**'],
   },
   {
     files: ['**/*.js'],
@@ -52,6 +52,16 @@ export default [
       },
     },
     rules: unsafeDomRules,
+  },
+  {
+    files: ['scripts/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+      },
+    },
   },
   {
     files: ['*.js', '.githooks/**', 'tests/**/*.js'],

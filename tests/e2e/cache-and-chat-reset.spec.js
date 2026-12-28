@@ -1,11 +1,11 @@
 import { test, expect } from '@playwright/test';
 import {
+  FIXED_INFERENCE_URL,
   FIXED_NEXT_DAY,
   PROFILE_MALE,
+  TEST_ACCESS_TOKEN,
   TEST_AI_MODEL,
-  TEST_AI_TOKEN,
   addManualTodayEntry,
-  aiBaseUrl,
   configureAi,
   fillManualFallback,
   getCspViolations,
@@ -23,7 +23,10 @@ import {
   waitForChatMessages,
   waitForServiceWorker,
 } from '../helpers/app.js';
+import { AUTH_SESSION_KEY } from '../helpers/auth.js';
 import { readRepoText, serviceWorkerCacheName } from '../helpers/repo.js';
+
+const ALLOWED_SESSION_KEYS = [AUTH_SESSION_KEY];
 
 const APP_CACHE_OFFLINE_MESSAGE =
   'Du bist offline. Bitte stelle eine Internetverbindung her, um den Cache zu leeren und die App neu zu laden.';
@@ -44,47 +47,60 @@ async function sortedCacheSnapshot(page) {
   };
 }
 
-async function tokenLeakReport(page, secret) {
-  return page.evaluate(async (value) => {
-    const storage = [
-      ...Object.entries({ ...localStorage }),
-      ...Object.entries({ ...sessionStorage }),
-    ]
-      .map(([key, entry]) => `${key}=${entry}`)
-      .join('\n');
-    const cacheLeaks = [];
-    for (const name of await caches.keys()) {
-      if (name.includes(value)) {
-        cacheLeaks.push(`name:${name}`);
-      }
-      const cache = await caches.open(name);
-      for (const request of await cache.keys()) {
-        if (request.url.includes(value)) {
-          cacheLeaks.push(`url:${request.url}`);
+async function tokenLeakReport(page, secret, { allowedSessionKeys = [] } = {}) {
+  return page.evaluate(
+    async ({ value, allowedKeys }) => {
+      const allowed = new Set(allowedKeys);
+      const storage = [
+        ...Object.entries({ ...localStorage }),
+        ...Object.entries({ ...sessionStorage }).filter(
+          ([key]) => !allowed.has(key),
+        ),
+      ]
+        .map(([key, entry]) => `${key}=${entry}`)
+        .join('\n');
+      const cacheLeaks = [];
+      for (const name of await caches.keys()) {
+        if (name.includes(value)) {
+          cacheLeaks.push(`name:${name}`);
         }
-        const response = await cache.match(request);
-        if (response && (await response.clone().text()).includes(value)) {
-          cacheLeaks.push(`body:${request.url}`);
+        const cache = await caches.open(name);
+        for (const request of await cache.keys()) {
+          if (request.url.includes(value)) {
+            cacheLeaks.push(`url:${request.url}`);
+          }
+          const response = await cache.match(request);
+          if (response && (await response.clone().text()).includes(value)) {
+            cacheLeaks.push(`body:${request.url}`);
+          }
         }
       }
-    }
-    return {
-      dom: document.documentElement.innerHTML.includes(value),
-      text: document.body.innerText.includes(value),
-      storage: storage.includes(value),
-      cookie: document.cookie.includes(value),
-      cacheLeaks,
-    };
-  }, secret);
+      return {
+        dom: document.documentElement.innerHTML.includes(value),
+        text: document.body.innerText.includes(value),
+        storage: storage.includes(value),
+        cookie: document.cookie.includes(value),
+        cacheLeaks,
+      };
+    },
+    { value: secret, allowedKeys: allowedSessionKeys },
+  );
 }
 
-function expectOnlyAppOriginRequests(diagnostics, appOrigin) {
+function expectOnlyAllowedOriginRequests(diagnostics, appOrigin) {
+  const allowedOrigins = new Set([appOrigin, 'https://router.huggingface.co']);
   for (const request of diagnostics.requests) {
+    const origin = new URL(request.url).origin;
     expect(
-      new URL(request.url).origin,
+      allowedOrigins.has(origin),
       `unerwarteter Dritt-Origin: ${request.url}`,
-    ).toBe(appOrigin);
-    expect(request.url).not.toContain(TEST_AI_TOKEN);
+    ).toBe(true);
+    expect(request.url).not.toContain(TEST_ACCESS_TOKEN);
+    if (origin !== appOrigin) {
+      expect(request.url).toMatch(
+        /^https:\/\/router\.huggingface\.co\/v1\/chat\/completions(?:\?.*)?$/,
+      );
+    }
   }
 }
 
@@ -211,30 +227,31 @@ test.describe('Cache leeren und Chat-Verlauf löschen', () => {
     );
 
     await openSettings(page);
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(
-      aiBaseUrl(page),
+    await expect(page.getByTestId('inference-fixed-url')).toHaveText(
+      FIXED_INFERENCE_URL,
     );
     await expect(page.getByTestId('inference-model')).toHaveValue(TEST_AI_MODEL);
-    await expect(page.getByTestId('inference-token')).toHaveValue('');
-    await expect(page.getByTestId('inference-token')).toHaveAttribute(
-      'placeholder',
-      'Token gespeichert – leer lassen zum Beibehalten',
-    );
+    await expect(page.getByTestId('inference-base-url')).toHaveCount(0);
+    await expect(page.getByTestId('inference-token')).toHaveCount(0);
     await expect(page.getByTestId('inference-status')).toHaveText(
       'KI ist konfiguriert.',
     );
 
     const appOrigin = new URL(page.url()).origin;
-    expectOnlyAppOriginRequests(diagnostics, appOrigin);
-    expect(await tokenLeakReport(page, TEST_AI_TOKEN)).toEqual({
+    expectOnlyAllowedOriginRequests(diagnostics, appOrigin);
+    expect(
+      await tokenLeakReport(page, TEST_ACCESS_TOKEN, {
+        allowedSessionKeys: ALLOWED_SESSION_KEYS,
+      }),
+    ).toEqual({
       dom: false,
       text: false,
       storage: false,
       cookie: false,
       cacheLeaks: [],
     });
-    expect(diagnostics.consoleText()).not.toContain(TEST_AI_TOKEN);
-    expect(stub.requests[0].bodyText).not.toContain(TEST_AI_TOKEN);
+    expect(diagnostics.consoleText()).not.toContain(TEST_ACCESS_TOKEN);
+    expect(stub.requests[0].bodyText).not.toContain(TEST_ACCESS_TOKEN);
     expect(await getCspViolations(page)).toEqual([]);
     expect(diagnostics.pageErrors).toEqual([]);
   });
@@ -417,18 +434,22 @@ test.describe('Cache leeren und Chat-Verlauf löschen', () => {
     await expect(page.getByTestId('resting-energy')).toHaveText('1780 kcal');
 
     const appOrigin = new URL(page.url()).origin;
-    expectOnlyAppOriginRequests(diagnostics, appOrigin);
-    expect(await tokenLeakReport(page, TEST_AI_TOKEN)).toEqual({
+    expectOnlyAllowedOriginRequests(diagnostics, appOrigin);
+    expect(
+      await tokenLeakReport(page, TEST_ACCESS_TOKEN, {
+        allowedSessionKeys: ALLOWED_SESSION_KEYS,
+      }),
+    ).toEqual({
       dom: false,
       text: false,
       storage: false,
       cookie: false,
       cacheLeaks: [],
     });
-    expect(diagnostics.consoleText()).not.toContain(TEST_AI_TOKEN);
-    expect(stub.requests.every((request) => !request.bodyText.includes(TEST_AI_TOKEN))).toBe(
-      true,
-    );
+    expect(diagnostics.consoleText()).not.toContain(TEST_ACCESS_TOKEN);
+    expect(
+      stub.requests.every((request) => !request.bodyText.includes(TEST_ACCESS_TOKEN)),
+    ).toBe(true);
     expect(await getCspViolations(page)).toEqual([]);
     expect(diagnostics.pageErrors).toEqual([]);
 
@@ -442,15 +463,12 @@ test.describe('Cache leeren und Chat-Verlauf löschen', () => {
     await expect(page.getByTestId('resting-energy')).toHaveText('1780 kcal');
 
     await openSettings(page);
-    await expect(page.getByTestId('inference-base-url')).toHaveValue(
-      aiBaseUrl(page),
+    await expect(page.getByTestId('inference-fixed-url')).toHaveText(
+      FIXED_INFERENCE_URL,
     );
     await expect(page.getByTestId('inference-model')).toHaveValue(TEST_AI_MODEL);
-    await expect(page.getByTestId('inference-token')).toHaveValue('');
-    await expect(page.getByTestId('inference-token')).toHaveAttribute(
-      'placeholder',
-      'Token gespeichert – leer lassen zum Beibehalten',
-    );
+    await expect(page.getByTestId('inference-base-url')).toHaveCount(0);
+    await expect(page.getByTestId('inference-token')).toHaveCount(0);
     await expect(page.getByTestId('inference-status')).toHaveText(
       'KI ist konfiguriert.',
     );
