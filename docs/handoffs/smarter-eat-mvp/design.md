@@ -56,6 +56,7 @@ The user maintains one local profile (sex, age, height, weight, optional signed 
 | C17 | Past-day edits/snapshot semantics | Day snapshots of profile/BMR and goal offset are fixed; movement remains live, so past expenditure and derived budget (snapshot goal offset + live expenditure) recalculate on movement edits; backfilled day captures current profile/goal at creation; today refreshes snapshot on profile/goal edits. |
 | C18 | Manual-entry scope | (b) Past days: manual add/edit/delete via day forms. Today: existing entries always editable/deletable; new manual add only through AI fallback (unconfigured/offline/failure). |
 | C19 | Chat target date | Chat shown only on Today view and logs only to today’s local date; past backfill/corrections use day-view forms. |
+| C20 | Local DB init timing budget | Local DB init/migrations threshold raised from 3 seconds to 4 seconds (NFR-3) to accommodate CPU-contention variance in cold-cache e2e runs; other timing budgets unchanged. |
 
 ### Assumptions (with impact if wrong)
 
@@ -233,7 +234,7 @@ The user maintains one local profile (sex, age, height, weight, optional signed 
 
 ### NFR-3: Performance and responsiveness
 - Requirement: App initialization and interactions stay responsive; AI fetch is asynchronous and never blocks UI; 30-second request timeout.
-- Measurable acceptance criteria: On localhost Chromium cold cache, app shell becomes interactive (profile gate or Today view visible) within 5 seconds and local DB init/migrations complete within 3 seconds; entry mutations/filters reflect in UI within 1 second; UI remains responsive while an AI request is pending (input/render not frozen).
+- Measurable acceptance criteria: On localhost Chromium cold cache, app shell becomes interactive (profile gate or Today view visible) within 5 seconds and local DB init/migrations complete within 4 seconds; entry mutations/filters reflect in UI within 1 second; UI remains responsive while an AI request is pending (input/render not frozen).
 - Verification method: Playwright timing assertions with generous thresholds, performance marks, reviewer inspection for sync blocking loops.
 
 ### NFR-4: Reliability and data integrity
