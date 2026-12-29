@@ -8,7 +8,6 @@ import { readRepoText } from '../../helpers/repo.js';
 const NOW = new Date(2026, 4, 15, 10, 0, 0);
 const TODAY = '2026-05-15';
 const PAST = '2026-05-14';
-const PREVIOUS = '2026-05-13';
 
 let db;
 let profileManagement;
@@ -458,15 +457,15 @@ function createSpyDb(realDb, calls) {
   };
 }
 
-describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
-  it('copies food and movement entries to today as new manual rows appended to existing entries', async () => {
+describe('copyFoodEntryToToday/copyMovementEntryToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
+  it('copies a single food entry to today as an appended manual row with a new ID and leaves source and other entries unchanged', async () => {
     await createDefaultProfile();
-    const sourceFoodOne = await dayLog.addFoodEntry(PAST, {
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
       description: ' Suppe ',
       kcal: 600,
       source: 'manual',
     });
-    const sourceFoodTwo = await dayLog.addFoodEntry(PAST, {
+    const otherFood = await dayLog.addFoodEntry(PAST, {
       description: 'Toast',
       kcal: 150,
       source: 'ai',
@@ -492,40 +491,113 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
       kcal: 100,
       source: 'manual',
     });
+    const todayDayBefore = await db.one('SELECT * FROM day WHERE day_date = $1', [TODAY]);
 
-    const result = await dayLog.copyEntriesToToday(PAST);
+    const result = await dayLog.copyFoodEntryToToday(sourceFood.id);
 
     expect(result).toMatchObject({
       sourceDateKey: PAST,
       targetDateKey: TODAY,
-      copiedFoodCount: 2,
-      copiedMovementCount: 1,
-      copiedCount: 3,
+      kind: 'food',
     });
+    expect(result.copiedEntry).toMatchObject({
+      description: 'Suppe',
+      kcal: 600,
+      source: 'manual',
+    });
+    expect(Number(result.copiedEntry.dayId)).toBe(Number(todayDayBefore.id));
+    expect(result.copiedEntry.id).not.toBe(sourceFood.id);
+    expect(result.copiedEntry.id).not.toBe(otherFood.id);
+    expect(result.copiedEntry.id).not.toBe(todayExisting.id);
     expect(result.day.dateKey).toBe(TODAY);
-    expect(result.day.id).not.toBe(sourceBefore.id);
+    expect(Number(result.day.id)).toBe(Number(todayDayBefore.id));
+    expect(
+      result.day.foodEntries.map(({ id, description, kcal, source }) => ({
+        id,
+        description,
+        kcal,
+        source,
+      })),
+    ).toEqual([
+      { id: todayExisting.id, description: 'Apfel', kcal: 100, source: 'manual' },
+      { id: result.copiedEntry.id, description: 'Suppe', kcal: 600, source: 'manual' },
+    ]);
+    expect(result.day.movementEntries).toHaveLength(0);
 
-    expect(result.day.foodEntries).toHaveLength(3);
-    expect(result.day.foodEntries[0]).toMatchObject({
-      id: todayExisting.id,
+    const todayFoodRows = await db.many(
+      'SELECT * FROM food_entry WHERE day_id = $1 ORDER BY id',
+      [todayDayBefore.id],
+    );
+    expect(todayFoodRows.map((row) => row.description)).toEqual(['Apfel', 'Suppe']);
+    expect(todayFoodRows[1]).toMatchObject({
+      description: 'Suppe',
+      kcal: 600,
+      source: 'manual',
+    });
+    expect(
+      await db.many('SELECT * FROM movement_entry WHERE day_id = $1', [todayDayBefore.id]),
+    ).toHaveLength(0);
+
+    const sourceAfter = await dayLog.getDay(PAST);
+    expect(sourceAfter.foodEntries.map((entry) => entry.id)).toEqual([
+      sourceFood.id,
+      otherFood.id,
+    ]);
+    expect(sourceAfter.movementEntries.map((entry) => entry.id)).toEqual([
+      sourceMovement.id,
+    ]);
+    expect(await db.one('SELECT * FROM day WHERE id = $1', [sourceBefore.id])).toEqual(
+      sourceDayRowBefore,
+    );
+    expect(
+      await db.many('SELECT * FROM food_entry WHERE day_id = $1 ORDER BY id', [
+        sourceBefore.id,
+      ]),
+    ).toEqual(sourceFoodRowsBefore);
+    expect(
+      await db.many('SELECT * FROM movement_entry WHERE day_id = $1 ORDER BY id', [
+        sourceBefore.id,
+      ]),
+    ).toEqual(sourceMovementRowsBefore);
+  });
+
+  it('copies a single movement entry to today while preserving today food entries and other source entries', async () => {
+    await createDefaultProfile();
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: 'Suppe',
+      kcal: 600,
+      source: 'manual',
+    });
+    const sourceMovement = await dayLog.addMovementEntry(PAST, {
+      description: 'Radfahren',
+      kcal: 250,
+      source: 'manual',
+    });
+    await dayLog.addFoodEntry(TODAY, {
       description: 'Apfel',
       kcal: 100,
       source: 'manual',
     });
-    const copiedFood = result.day.foodEntries.slice(1);
-    expect(
-      copiedFood.map(({ description, kcal, source }) => ({ description, kcal, source })),
-    ).toEqual([
-      { description: 'Suppe', kcal: 600, source: 'manual' },
-      { description: 'Toast', kcal: 150, source: 'manual' },
-    ]);
-    const sourceFoodIds = new Set([sourceFoodOne.id, sourceFoodTwo.id, todayExisting.id]);
-    for (const entry of copiedFood) {
-      expect(sourceFoodIds.has(entry.id)).toBe(false);
-      expect(entry.dayId).toBe(result.day.id);
-    }
-    expect(new Set(copiedFood.map((entry) => entry.id)).size).toBe(2);
 
+    const result = await dayLog.copyMovementEntryToToday(sourceMovement.id);
+
+    expect(result).toMatchObject({
+      sourceDateKey: PAST,
+      targetDateKey: TODAY,
+      kind: 'movement',
+    });
+    expect(result.copiedEntry).toMatchObject({
+      description: 'Radfahren',
+      kcal: 250,
+      source: 'manual',
+    });
+    expect(result.copiedEntry.id).not.toBe(sourceMovement.id);
+    expect(result.day.foodEntries).toHaveLength(1);
+    expect(result.day.foodEntries[0]).toMatchObject({
+      description: 'Apfel',
+      kcal: 100,
+      source: 'manual',
+    });
     expect(result.day.movementEntries).toHaveLength(1);
     expect(result.day.movementEntries[0]).toMatchObject({
       description: 'Radfahren',
@@ -533,64 +605,64 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
       source: 'manual',
     });
     expect(result.day.movementEntries[0].id).not.toBe(sourceMovement.id);
-    expect(result.day.movementEntries[0].dayId).toBe(result.day.id);
 
     const sourceAfter = await dayLog.getDay(PAST);
-    expect(sourceAfter.foodEntries.map((entry) => entry.id)).toEqual([sourceFoodOne.id, sourceFoodTwo.id]);
-    expect(sourceAfter.foodEntries[0]).toMatchObject({
-      description: 'Suppe',
-      kcal: 600,
+    expect(sourceAfter.foodEntries.map((entry) => entry.id)).toEqual([sourceFood.id]);
+    expect(sourceAfter.movementEntries.map((entry) => entry.id)).toEqual([
+      sourceMovement.id,
+    ]);
+    expect((await dayLog.getToday()).movementEntries).toHaveLength(1);
+    expect(sourceAfter.movementEntries.map((entry) => entry.id)).toEqual([
+      sourceMovement.id,
+    ]);
+    expect(sourceAfter.foodEntries).toHaveLength(1);
+  });
+
+  it('writes copies with source manual when the source entries are ai and keeps the source rows ai', async () => {
+    await createDefaultProfile();
+    const sourceDay = await dayLog.addEntries(
+      PAST,
+      [
+        { kind: 'food', description: 'KI Essen', kcal: 300 },
+        { kind: 'movement', description: 'KI Laufen', kcal: 100 },
+      ],
+      { source: 'ai' },
+    );
+    const sourceFood = sourceDay.foodEntries[0];
+    const sourceMovement = sourceDay.movementEntries[0];
+
+    const foodResult = await dayLog.copyFoodEntryToToday(sourceFood.id);
+    expect(foodResult.day.foodEntries).toHaveLength(1);
+    expect(foodResult.day.foodEntries[0]).toMatchObject({
+      description: 'KI Essen',
+      kcal: 300,
       source: 'manual',
     });
-    expect(sourceAfter.foodEntries[1]).toMatchObject({
-      description: 'Toast',
-      kcal: 150,
-      source: 'ai',
+    expect(foodResult.day.movementEntries).toHaveLength(0);
+    expect(foodResult.copiedEntry.id).not.toBe(sourceFood.id);
+
+    const movementResult = await dayLog.copyMovementEntryToToday(sourceMovement.id);
+    expect(movementResult.day.foodEntries).toHaveLength(1);
+    expect(movementResult.day.movementEntries).toHaveLength(1);
+    expect(movementResult.day.movementEntries[0]).toMatchObject({
+      description: 'KI Laufen',
+      kcal: 100,
+      source: 'manual',
     });
-    expect(sourceAfter.movementEntries.map((entry) => entry.id)).toEqual([sourceMovement.id]);
-    expect(await db.one('SELECT * FROM day WHERE id = $1', [sourceBefore.id])).toEqual(
-      sourceDayRowBefore,
-    );
-    expect(
-      await db.many('SELECT * FROM food_entry WHERE day_id = $1 ORDER BY id', [sourceBefore.id]),
-    ).toEqual(sourceFoodRowsBefore);
-    expect(
-      await db.many('SELECT * FROM movement_entry WHERE day_id = $1 ORDER BY id', [sourceBefore.id]),
-    ).toEqual(sourceMovementRowsBefore);
+    expect(movementResult.copiedEntry.id).not.toBe(sourceMovement.id);
+
+    const sourceAfter = await dayLog.getDay(PAST);
+    expect(sourceAfter.foodEntries[0].source).toBe('ai');
+    expect(sourceAfter.movementEntries[0].source).toBe('ai');
   });
 
-  it('copies only the kinds present on a source day and reports correct counts', async () => {
-    await createDefaultProfile();
-    await dayLog.addFoodEntry(PAST, { description: 'Brot', kcal: 200, source: 'manual' });
-    await dayLog.addFoodEntry(PAST, { description: 'Käse', kcal: 150, source: 'manual' });
-
-    const foodOnly = await dayLog.copyEntriesToToday(PAST);
-    expect(foodOnly.copiedFoodCount).toBe(2);
-    expect(foodOnly.copiedMovementCount).toBe(0);
-    expect(foodOnly.copiedCount).toBe(2);
-    expect(foodOnly.day.foodEntries).toHaveLength(2);
-    expect(foodOnly.day.movementEntries).toHaveLength(0);
-
-    await dayLog.addMovementEntry(PREVIOUS, { description: 'Schwimmen', kcal: 300, source: 'manual' });
-    const movementOnly = await dayLog.copyEntriesToToday(PREVIOUS);
-    expect(movementOnly.copiedFoodCount).toBe(0);
-    expect(movementOnly.copiedMovementCount).toBe(1);
-    expect(movementOnly.copiedCount).toBe(1);
-    expect(movementOnly.day.foodEntries).toHaveLength(2);
-    expect(movementOnly.day.movementEntries).toHaveLength(1);
-    expect(movementOnly.day.movementEntries[0].description).toBe('Schwimmen');
-
-    const sourceFoodDay = await dayLog.getDay(PAST);
-    expect(sourceFoodDay.foodEntries).toHaveLength(2);
-    expect(sourceFoodDay.movementEntries).toHaveLength(0);
-    const sourceMovementDay = await dayLog.getDay(PREVIOUS);
-    expect(sourceMovementDay.foodEntries).toHaveLength(0);
-    expect(sourceMovementDay.movementEntries).toHaveLength(1);
-  });
-
-  it('creates today with the current profile snapshot/goal while keeping source snapshots immutable', async () => {
+  it('creates today with the current profile snapshot/goal when today is absent and keeps source snapshot immutable', async () => {
     await createDefaultProfile({ goalOffsetKcal: -200 });
-    await dayLog.addFoodEntry(PAST, { description: 'Pasta', kcal: 800, source: 'manual' });
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: 'Pasta',
+      kcal: 800,
+      source: 'manual',
+    });
     const sourceBefore = await db.many('SELECT * FROM day WHERE day_date = $1', [PAST]);
     expect(sourceBefore).toHaveLength(1);
     expect(sourceBefore[0].resting_energy_kcal).toBe(1780);
@@ -605,8 +677,9 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
     });
     expect(await db.many('SELECT * FROM day WHERE day_date = $1', [TODAY])).toHaveLength(0);
 
-    const result = await dayLog.copyEntriesToToday(PAST);
+    const result = await dayLog.copyFoodEntryToToday(sourceFood.id);
 
+    expect(result.day.dateKey).toBe(TODAY);
     expect(result.day.snapshot.restingEnergyKcal).toBe(1320);
     expect(result.day.goalOffsetKcal).toBe(-50);
     expect(result.day.intakeKcal()).toBe(800);
@@ -631,124 +704,36 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
     expect(sourceDay.foodEntries[0].description).toBe('Pasta');
   });
 
-  it('writes copied entries with source manual even when the source entries are ai', async () => {
+  it('appends duplicates on repeated sequential copies of the same entry', async () => {
     await createDefaultProfile();
-    await dayLog.addEntries(
-      PAST,
-      [
-        { kind: 'food', description: 'KI Essen', kcal: 300 },
-        { kind: 'movement', description: 'KI Laufen', kcal: 100 },
-      ],
-      { source: 'ai' },
-    );
-    const sourceBefore = await dayLog.getDay(PAST);
-
-    const result = await dayLog.copyEntriesToToday(PAST);
-
-    expect(result.day.foodEntries).toHaveLength(1);
-    expect(result.day.foodEntries[0]).toMatchObject({
-      description: 'KI Essen',
-      kcal: 300,
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: 'Suppe',
+      kcal: 600,
       source: 'manual',
     });
-    expect(result.day.movementEntries).toHaveLength(1);
-    expect(result.day.movementEntries[0]).toMatchObject({
-      description: 'KI Laufen',
-      kcal: 100,
-      source: 'manual',
-    });
-    expect(result.day.foodEntries[0].id).not.toBe(sourceBefore.foodEntries[0].id);
-    expect(result.day.movementEntries[0].id).not.toBe(sourceBefore.movementEntries[0].id);
 
-    const sourceAfter = await dayLog.getDay(PAST);
-    expect(sourceAfter.foodEntries[0].source).toBe('ai');
-    expect(sourceAfter.movementEntries[0].source).toBe('ai');
-  });
+    const first = await dayLog.copyFoodEntryToToday(sourceFood.id);
+    const second = await dayLog.copyFoodEntryToToday(sourceFood.id);
 
-  it('appends duplicates on repeated calls and allows duplicate source values', async () => {
-    await createDefaultProfile();
-    await dayLog.addFoodEntry(PAST, { description: 'Suppe', kcal: 600, source: 'manual' });
-    await dayLog.addFoodEntry(PAST, { description: 'Suppe', kcal: 600, source: 'manual' });
-    await dayLog.addMovementEntry(PAST, { description: 'Radfahren', kcal: 250, source: 'manual' });
-    const sourceBefore = await dayLog.getDay(PAST);
-    const sourceFoodIds = new Set(sourceBefore.foodEntries.map((entry) => entry.id));
-    const sourceMovementIds = new Set(sourceBefore.movementEntries.map((entry) => entry.id));
-
-    const first = await dayLog.copyEntriesToToday(PAST);
-    const second = await dayLog.copyEntriesToToday(PAST);
-    expect(first.copiedCount).toBe(3);
-    expect(second.copiedCount).toBe(3);
-
+    expect(first.copiedEntry.id).not.toBe(second.copiedEntry.id);
     const today = await dayLog.getToday();
-    expect(today.foodEntries).toHaveLength(4);
-    expect(today.movementEntries).toHaveLength(2);
+    expect(today.foodEntries).toHaveLength(2);
     expect(
       today.foodEntries.every(
         (entry) =>
-          entry.description === 'Suppe' && entry.kcal === 600 && entry.source === 'manual',
+          entry.description === 'Suppe' &&
+          entry.kcal === 600 &&
+          entry.source === 'manual' &&
+          entry.id !== sourceFood.id,
       ),
     ).toBe(true);
-    expect(today.movementEntries.every((entry) => entry.source === 'manual')).toBe(true);
-    expect(new Set(today.foodEntries.map((entry) => entry.id)).size).toBe(4);
-    expect(new Set(today.movementEntries.map((entry) => entry.id)).size).toBe(2);
-    for (const entry of today.foodEntries) {
-      expect(sourceFoodIds.has(entry.id)).toBe(false);
-    }
-    for (const entry of today.movementEntries) {
-      expect(sourceMovementIds.has(entry.id)).toBe(false);
-    }
-
+    expect(new Set(today.foodEntries.map((entry) => entry.id)).size).toBe(2);
     const sourceAfter = await dayLog.getDay(PAST);
-    expect(sourceAfter.foodEntries).toHaveLength(2);
-    expect(sourceAfter.movementEntries).toHaveLength(1);
+    expect(sourceAfter.foodEntries).toHaveLength(1);
+    expect(sourceAfter.foodEntries[0].id).toBe(sourceFood.id);
   });
 
-  it('copies more than 50 source entries completely', async () => {
-    await createDefaultProfile();
-    for (let batch = 0; batch < 11; batch += 1) {
-      const items = Array.from({ length: 5 }, (_, index) => {
-        const number = batch * 5 + index;
-        return { kind: 'food', description: `Essen ${number}`, kcal: 100 + number };
-      });
-      await dayLog.addEntries(PAST, items, { source: 'manual' });
-    }
-    await dayLog.addEntries(
-      PAST,
-      Array.from({ length: 6 }, (_, index) => ({
-        kind: 'movement',
-        description: `Bewegung ${index}`,
-        kcal: 50 + index,
-      })),
-      { source: 'manual' },
-    );
-    const sourceBefore = await dayLog.getDay(PAST);
-    expect(sourceBefore.foodEntries).toHaveLength(55);
-    expect(sourceBefore.movementEntries).toHaveLength(6);
-
-    const result = await dayLog.copyEntriesToToday(PAST);
-
-    expect(result.copiedFoodCount).toBe(55);
-    expect(result.copiedMovementCount).toBe(6);
-    expect(result.copiedCount).toBe(61);
-    expect(result.day.foodEntries).toHaveLength(55);
-    expect(result.day.movementEntries).toHaveLength(6);
-    expect(result.day.foodEntries.map((entry) => entry.description)).toEqual(
-      sourceBefore.foodEntries.map((entry) => entry.description),
-    );
-    expect(result.day.movementEntries.map((entry) => entry.description)).toEqual(
-      sourceBefore.movementEntries.map((entry) => entry.description),
-    );
-    expect(
-      [...result.day.foodEntries, ...result.day.movementEntries].every(
-        (entry) => entry.source === 'manual',
-      ),
-    ).toBe(true);
-    const sourceAfter = await dayLog.getDay(PAST);
-    expect(sourceAfter.foodEntries).toHaveLength(55);
-    expect(sourceAfter.movementEntries).toHaveLength(6);
-  });
-
-  it('resolves source validity and target date from injected now across midnight rollover', async () => {
+  it('resolves target date from injected now and rejects sources that are today across midnight rollover', async () => {
     await createDefaultProfile();
     let currentTime = new Date(2026, 4, 15, 23, 55, 0);
     const rollingLog = createDayLog({
@@ -756,83 +741,144 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
       profileManagement,
       now: () => new Date(currentTime.getTime()),
     });
-    await rollingLog.addFoodEntry('2026-05-15', {
+    const sourceFood = await rollingLog.addFoodEntry('2026-05-15', {
       description: 'Spätes Essen',
       kcal: 300,
       source: 'manual',
     });
-    await expect(rollingLog.copyEntriesToToday('2026-05-15')).rejects.toMatchObject({
-      code: 'COPY_SOURCE_NOT_PAST',
-    });
+    const baseline = await snapshotTables();
+
+    await expect(
+      rollingLog.copyFoodEntryToToday(sourceFood.id),
+    ).rejects.toMatchObject({ code: 'COPY_SOURCE_NOT_PAST' });
+    expect(await snapshotTables()).toEqual(baseline);
 
     currentTime = new Date(2026, 4, 16, 0, 5, 0);
-    const result = await rollingLog.copyEntriesToToday('2026-05-15');
+    const result = await rollingLog.copyFoodEntryToToday(sourceFood.id);
 
     expect(result.sourceDateKey).toBe('2026-05-15');
     expect(result.targetDateKey).toBe('2026-05-16');
     expect(result.day.dateKey).toBe('2026-05-16');
-    expect(result.copiedCount).toBe(1);
     expect(result.day.foodEntries).toHaveLength(1);
     expect(result.day.foodEntries[0]).toMatchObject({
       description: 'Spätes Essen',
       kcal: 300,
       source: 'manual',
     });
+    expect(result.copiedEntry.id).not.toBe(sourceFood.id);
 
     const sourceAfter = await rollingLog.getDay('2026-05-15');
     expect(sourceAfter.foodEntries).toHaveLength(1);
     expect(sourceAfter.foodEntries[0].description).toBe('Spätes Essen');
 
-    const second = await rollingLog.copyEntriesToToday('2026-05-15');
+    const second = await rollingLog.copyFoodEntryToToday(sourceFood.id);
     expect(second.targetDateKey).toBe('2026-05-16');
     expect(second.day.foodEntries).toHaveLength(2);
+    expect((await rollingLog.getDay('2026-05-15')).foodEntries).toHaveLength(1);
   });
 
-  it('rejects invalid, future, today, missing, empty and profileless copy attempts without writes', async () => {
+  it('rejects invalid/missing IDs, malformed/future/today sources and missing profile without writes', async () => {
     await createDefaultProfile();
-    await dayLog.addFoodEntry(PAST, { description: 'Quelle', kcal: 200, source: 'manual' });
-    await dayLog.addFoodEntry(PREVIOUS, { description: 'Wird gelöscht', kcal: 10, source: 'manual' });
-    const emptyDay = await dayLog.getDay(PREVIOUS);
-    await dayLog.deleteFoodEntry(emptyDay.foodEntries[0].id);
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: 'Quelle',
+      kcal: 200,
+      source: 'manual',
+    });
+    const sourceMovement = await dayLog.addMovementEntry(PAST, {
+      description: 'Quelle Bewegung',
+      kcal: 100,
+      source: 'manual',
+    });
+    const todayFood = await dayLog.addFoodEntry(TODAY, {
+      description: 'Heute Essen',
+      kcal: 100,
+      source: 'manual',
+    });
+    const todayMovement = await dayLog.addMovementEntry(TODAY, {
+      description: 'Heute Bewegung',
+      kcal: 100,
+      source: 'manual',
+    });
+
+    const malformedDayRow = await db.one(
+      `INSERT INTO day (
+        day_date, profile_id, snapshot_sex, snapshot_age_years, snapshot_height_cm,
+        snapshot_weight_kg, resting_energy_kcal, goal_offset_kcal
+      ) VALUES ($1, 1, 'male', 30, 180, 80, 1780, NULL) RETURNING *`,
+      ['2026-02-30'],
+    );
+    const malformedFood = await db.one(
+      'INSERT INTO food_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4) RETURNING *',
+      [malformedDayRow.id, 'Ungültiges Datum', 100, 'manual'],
+    );
+    const malformedMovement = await db.one(
+      'INSERT INTO movement_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4) RETURNING *',
+      [malformedDayRow.id, 'Ungültiges Datum', 100, 'manual'],
+    );
+    const futureDayRow = await db.one(
+      `INSERT INTO day (
+        day_date, profile_id, snapshot_sex, snapshot_age_years, snapshot_height_cm,
+        snapshot_weight_kg, resting_energy_kcal, goal_offset_kcal
+      ) VALUES ($1, 1, 'male', 30, 180, 80, 1780, NULL) RETURNING *`,
+      ['2026-05-16'],
+    );
+    const futureFood = await db.one(
+      'INSERT INTO food_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4) RETURNING *',
+      [futureDayRow.id, 'Zukunft', 100, 'manual'],
+    );
+    const futureMovement = await db.one(
+      'INSERT INTO movement_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4) RETURNING *',
+      [futureDayRow.id, 'Zukunft', 100, 'manual'],
+    );
+
     const baseline = await snapshotTables();
 
-    const invalidDates = [
+    const invalidIds = [
+      'abc',
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      '',
       undefined,
       null,
-      '',
-      'not-a-date',
-      '2026-02-30',
-      '2026-05-32',
-      '2026-5-14',
-      20260514,
+      999999,
     ];
-    for (const invalidDate of invalidDates) {
+    for (const invalidId of invalidIds) {
       await expect(
-        dayLog.copyEntriesToToday(invalidDate),
-        `INVALID_DATE für ${String(invalidDate)}`,
-      ).rejects.toMatchObject({ code: 'INVALID_DATE' });
+        dayLog.copyFoodEntryToToday(invalidId),
+        `food ENTRY_NOT_FOUND für ${String(invalidId)}`,
+      ).rejects.toMatchObject({ code: 'ENTRY_NOT_FOUND' });
+      await expect(
+        dayLog.copyMovementEntryToToday(invalidId),
+        `movement ENTRY_NOT_FOUND für ${String(invalidId)}`,
+      ).rejects.toMatchObject({ code: 'ENTRY_NOT_FOUND' });
       expect(await snapshotTables()).toEqual(baseline);
     }
 
-    for (const futureDate of ['2026-05-16', '2026-06-01']) {
-      await expect(dayLog.copyEntriesToToday(futureDate)).rejects.toMatchObject({
-        code: 'FUTURE_DATE',
-      });
-      expect(await snapshotTables()).toEqual(baseline);
-    }
+    await expect(dayLog.copyFoodEntryToToday(malformedFood.id)).rejects.toMatchObject({
+      code: 'INVALID_DATE',
+    });
+    expect(await snapshotTables()).toEqual(baseline);
+    await expect(dayLog.copyMovementEntryToToday(malformedMovement.id)).rejects.toMatchObject({
+      code: 'INVALID_DATE',
+    });
+    expect(await snapshotTables()).toEqual(baseline);
 
-    await expect(dayLog.copyEntriesToToday(TODAY)).rejects.toMatchObject({
+    await expect(dayLog.copyFoodEntryToToday(futureFood.id)).rejects.toMatchObject({
+      code: 'FUTURE_DATE',
+    });
+    expect(await snapshotTables()).toEqual(baseline);
+    await expect(dayLog.copyMovementEntryToToday(futureMovement.id)).rejects.toMatchObject({
+      code: 'FUTURE_DATE',
+    });
+    expect(await snapshotTables()).toEqual(baseline);
+
+    await expect(dayLog.copyFoodEntryToToday(todayFood.id)).rejects.toMatchObject({
       code: 'COPY_SOURCE_NOT_PAST',
     });
     expect(await snapshotTables()).toEqual(baseline);
-
-    await expect(dayLog.copyEntriesToToday('2026-05-12')).rejects.toMatchObject({
-      code: 'NO_ENTRIES_TO_COPY',
-    });
-    expect(await snapshotTables()).toEqual(baseline);
-
-    await expect(dayLog.copyEntriesToToday(PREVIOUS)).rejects.toMatchObject({
-      code: 'NO_ENTRIES_TO_COPY',
+    await expect(dayLog.copyMovementEntryToToday(todayMovement.id)).rejects.toMatchObject({
+      code: 'COPY_SOURCE_NOT_PAST',
     });
     expect(await snapshotTables()).toEqual(baseline);
 
@@ -847,17 +893,33 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
       },
       now: () => new Date(NOW.getTime()),
     });
-    await expect(profilelessLog.copyEntriesToToday(PAST)).rejects.toMatchObject({
+    await expect(profilelessLog.copyFoodEntryToToday(sourceFood.id)).rejects.toMatchObject({
       code: 'PROFILE_REQUIRED',
     });
     expect(await snapshotTables()).toEqual(baseline);
+    await expect(
+      profilelessLog.copyMovementEntryToToday(sourceMovement.id),
+    ).rejects.toMatchObject({ code: 'PROFILE_REQUIRED' });
+    expect(await snapshotTables()).toEqual(baseline);
   });
 
-  it('rolls back partial copies and today snapshot refresh when a transaction fails', async () => {
+  it('rolls back existing today entry, today snapshot refresh and source when the insert fails', async () => {
     await createDefaultProfile({ goalOffsetKcal: -100 });
-    await dayLog.addFoodEntry(PAST, { description: 'Suppe', kcal: 600, source: 'manual' });
-    await dayLog.addMovementEntry(PAST, { description: 'Radfahren', kcal: 250, source: 'manual' });
-    await dayLog.addFoodEntry(TODAY, { description: 'Apfel', kcal: 100, source: 'manual' });
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: 'Suppe',
+      kcal: 600,
+      source: 'manual',
+    });
+    await dayLog.addMovementEntry(PAST, {
+      description: 'Radfahren',
+      kcal: 250,
+      source: 'manual',
+    });
+    await dayLog.addFoodEntry(TODAY, {
+      description: 'Apfel',
+      kcal: 100,
+      source: 'manual',
+    });
     await createDefaultProfile({
       sex: 'female',
       ageYears: 30,
@@ -869,7 +931,7 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
 
     let failures = 0;
     const failingDb = createFailingDb(db, (sql) => {
-      const shouldFail = /^\s*INSERT INTO movement_entry\b/i.test(sql) && /\bSELECT\b/i.test(sql);
+      const shouldFail = /^\s*INSERT INTO food_entry\b/i.test(sql);
       if (shouldFail) {
         failures += 1;
       }
@@ -881,7 +943,9 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
       now: () => new Date(NOW.getTime()),
     });
 
-    await expect(failingLog.copyEntriesToToday(PAST)).rejects.toThrow('erzwungener Kopierfehler');
+    await expect(failingLog.copyFoodEntryToToday(sourceFood.id)).rejects.toThrow(
+      'erzwungener Kopierfehler',
+    );
     expect(failures).toBe(1);
     expect(await snapshotTables()).toEqual(baseline);
     const today = await dayLog.getToday();
@@ -891,16 +955,23 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
     expect(today.movementEntries).toHaveLength(0);
   });
 
-  it('rolls back creation of a previously missing today day row when a transaction fails', async () => {
+  it('rolls back the copied row when a failure happens after the insert', async () => {
     await createDefaultProfile();
-    await dayLog.addFoodEntry(PAST, { description: 'Suppe', kcal: 600, source: 'manual' });
-    await dayLog.addMovementEntry(PAST, { description: 'Radfahren', kcal: 250, source: 'manual' });
-    expect(await db.many('SELECT * FROM day WHERE day_date = $1', [TODAY])).toHaveLength(0);
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: 'Suppe',
+      kcal: 600,
+      source: 'manual',
+    });
+    await dayLog.addFoodEntry(TODAY, {
+      description: 'Apfel',
+      kcal: 100,
+      source: 'manual',
+    });
     const baseline = await snapshotTables();
 
     const failingDb = createFailingDb(
       db,
-      (sql) => /^\s*INSERT INTO movement_entry\b/i.test(sql) && /\bSELECT\b/i.test(sql),
+      (sql) => sql.trim() === 'SELECT * FROM food_entry WHERE day_id = $1 ORDER BY id ASC',
     );
     const failingLog = createDayLog({
       db: failingDb,
@@ -908,17 +979,52 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
       now: () => new Date(NOW.getTime()),
     });
 
-    await expect(failingLog.copyEntriesToToday(PAST)).rejects.toThrow('erzwungener Kopierfehler');
+    await expect(failingLog.copyFoodEntryToToday(sourceFood.id)).rejects.toThrow(
+      'erzwungener Kopierfehler',
+    );
+    expect(await snapshotTables()).toEqual(baseline);
+    const today = await dayLog.getToday();
+    expect(today.foodEntries).toHaveLength(1);
+    expect(today.foodEntries[0].description).toBe('Apfel');
+  });
+
+  it('rolls back creation of a previously missing today day row when the copy fails', async () => {
+    await createDefaultProfile();
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: 'Suppe',
+      kcal: 600,
+      source: 'manual',
+    });
+    expect(await db.many('SELECT * FROM day WHERE day_date = $1', [TODAY])).toHaveLength(0);
+    const baseline = await snapshotTables();
+
+    const failingDb = createFailingDb(db, (sql) => /^\s*INSERT INTO food_entry\b/i.test(sql));
+    const failingLog = createDayLog({
+      db: failingDb,
+      profileManagement,
+      now: () => new Date(NOW.getTime()),
+    });
+
+    await expect(failingLog.copyFoodEntryToToday(sourceFood.id)).rejects.toThrow(
+      'erzwungener Kopierfehler',
+    );
     expect(await db.many('SELECT * FROM day WHERE day_date = $1', [TODAY])).toHaveLength(0);
     expect(await snapshotTables()).toEqual(baseline);
   });
 
-  it('uses static parameterized copy SQL and never interpolates user values', async () => {
+  it('removes the whole-day copy contract and uses static parameterized existing insert SQL', async () => {
     await createDefaultProfile();
     const payload = "Robert'); DROP TABLE food_entry; --";
-    await dayLog.addFoodEntry(PAST, { description: payload, kcal: 321, source: 'manual' });
-    await dayLog.addMovementEntry(PAST, { description: 'Rad', kcal: 100, source: 'manual' });
-    const sourceBefore = await dayLog.getDay(PAST);
+    const sourceFood = await dayLog.addFoodEntry(PAST, {
+      description: payload,
+      kcal: 321,
+      source: 'manual',
+    });
+    const sourceMovement = await dayLog.addMovementEntry(PAST, {
+      description: 'Rad',
+      kcal: 100,
+      source: 'manual',
+    });
     const calls = [];
     const spyDb = createSpyDb(db, calls);
     const spyLog = createDayLog({
@@ -927,23 +1033,30 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
       now: () => new Date(NOW.getTime()),
     });
 
-    const result = await spyLog.copyEntriesToToday(PAST);
-    expect(result.copiedCount).toBe(2);
+    expect(spyLog.copyEntriesToToday).toBeUndefined();
+    expect('copyEntriesToToday' in spyLog).toBe(false);
+
+    const foodResult = await spyLog.copyFoodEntryToToday(sourceFood.id);
+    const movementResult = await spyLog.copyMovementEntryToToday(sourceMovement.id);
+    expect(foodResult.kind).toBe('food');
+    expect(movementResult.kind).toBe('movement');
 
     const expectedFoodSql =
-      'INSERT INTO food_entry (day_id, description, kcal, source) SELECT $1, description, kcal, $2 FROM food_entry WHERE day_id = $3 ORDER BY id ASC';
+      'INSERT INTO food_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4) RETURNING *';
     const expectedMovementSql =
-      'INSERT INTO movement_entry (day_id, description, kcal, source) SELECT $1, description, kcal, $2 FROM movement_entry WHERE day_id = $3 ORDER BY id ASC';
-    const copyInserts = calls.filter((call) => /^\s*INSERT INTO (food_entry|movement_entry)\b/i.test(call.sql));
+      'INSERT INTO movement_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4) RETURNING *';
+    const copyInserts = calls.filter((call) =>
+      /^\s*INSERT INTO (food_entry|movement_entry)\b/i.test(call.sql),
+    );
     expect(copyInserts.map((call) => call.sql).sort()).toEqual(
       [expectedFoodSql, expectedMovementSql].sort(),
     );
-    for (const call of copyInserts) {
-      expect(call.params).toHaveLength(3);
-      expect(call.params[1]).toBe('manual');
-      expect(Number(call.params[0])).toBe(result.day.id);
-      expect(Number(call.params[2])).toBe(sourceBefore.id);
-    }
+    const foodInsert = copyInserts.find((call) => call.sql === expectedFoodSql);
+    const movementInsert = copyInserts.find((call) => call.sql === expectedMovementSql);
+    expect(foodInsert.params).toEqual([expect.any(Number), payload, 321, 'manual']);
+    expect(movementInsert.params).toEqual([expect.any(Number), 'Rad', 100, 'manual']);
+    expect(Number(foodInsert.params[0])).toBe(Number(foodResult.day.id));
+    expect(Number(movementInsert.params[0])).toBe(Number(movementResult.day.id));
     for (const call of calls) {
       expect(call.sql).not.toContain(payload);
       expect(call.sql).not.toContain(PAST);
@@ -953,5 +1066,8 @@ describe('copyEntriesToToday (FR-2, FR-3, NFR-1, NFR-2)', () => {
     const sourceText = readRepoText('src/smarter-eat/daily-log/control/day-log.js');
     expect(sourceText).toContain(expectedFoodSql);
     expect(sourceText).toContain(expectedMovementSql);
+    expect(sourceText).not.toContain('copyEntriesToToday');
+    expect(sourceText).not.toContain('COPY_SQL');
+    expect(sourceText).not.toContain('NO_ENTRIES_TO_COPY');
   });
 });

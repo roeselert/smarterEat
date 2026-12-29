@@ -1242,7 +1242,7 @@ test.describe('Daten exportieren und importieren', () => {
     context,
   }) => {
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v6';");
+    expect(sw).toContain("const CACHE_VERSION = 'v7';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     for (const file of [
       'src/smarter-eat/data-backup/boundary/backup-section.js',

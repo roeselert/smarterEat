@@ -458,12 +458,16 @@ form {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .entry-actions button {
   min-height: 2.25rem;
   padding: 0.3rem 0.6rem;
   font-size: 0.9rem;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .day-copy-action {
@@ -475,11 +479,6 @@ form {
   margin-top: 1rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--border);
-}
-
-.day-copy-action button {
-  max-width: 100%;
-  white-space: normal;
 }
 
 .day-copy-status {

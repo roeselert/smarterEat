@@ -4,7 +4,6 @@ const ERROR_MESSAGES = Object.freeze({
   INVALID_DATE: 'Bitte wähle ein gültiges Datum.',
   FUTURE_DATE: 'Zukünftige Tage können nicht bearbeitet werden.',
   COPY_SOURCE_NOT_PAST: 'Nur Einträge vergangener Tage können nach heute übernommen werden.',
-  NO_ENTRIES_TO_COPY: 'Für diesen Tag gibt es keine Einträge zum Übernehmen.',
   INVALID_DESCRIPTION: 'Bitte gib eine Beschreibung mit 1 bis 200 Zeichen ein.',
   INVALID_KCAL: 'Bitte gib einen ganzen Wert zwischen 0 und 20000 kcal ein.',
   INVALID_ENTRY_KIND: 'Bitte wähle Essen oder Bewegung.',
@@ -127,6 +126,8 @@ export function renderEntryList({
   type,
   editTestId = 'entry-edit',
   deleteTestId = 'entry-delete',
+  copyTestId = 'entry-copy',
+  onCopy = null,
   onEdit,
   onDelete,
 }) {
@@ -154,6 +155,16 @@ export function renderEntryList({
 
     const actions = document.createElement('span');
     actions.className = 'entry-actions';
+
+    if (typeof onCopy === 'function') {
+      const copyButton = document.createElement('button');
+      copyButton.type = 'button';
+      copyButton.textContent = 'Nach heute übernehmen';
+      copyButton.dataset.testid = copyTestId;
+      copyButton.setAttribute('aria-label', `„${entry.description}“ nach heute übernehmen`);
+      copyButton.addEventListener('click', () => onCopy(type, entry));
+      actions.append(copyButton);
+    }
 
     const editButton = document.createElement('button');
     editButton.type = 'button';

@@ -1697,13 +1697,13 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(await getCspViolations(page)).toEqual([]);
   });
 
-  test('FR-5/NFR-4/NFR-6: PWA v6 precaches photo modules, offline reload works and README/package docs are updated', async ({
+  test('FR-5/NFR-4/NFR-6: PWA v7 precaches photo modules, offline reload works and README/package docs are updated', async ({
     page,
     context,
   }) => {
     const diagnostics = await installDiagnostics(page);
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v6';");
+    expect(sw).toContain("const CACHE_VERSION = 'v7';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     expect(sw).toContain(
       "'./src/smarter-eat/chat-nutrition/entity/meal-photo.js'",
@@ -1731,8 +1731,8 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
 
     const readme = readRepoText('README.md');
     for (const expectedText of [
-      "'v6'",
-      'smarter-eat-shell-v6',
+      "'v7'",
+      'smarter-eat-shell-v7',
       'Foto hinzufügen',
       'accept="image/*"',
       'capture="environment"',
@@ -1762,7 +1762,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await startAppWithProfile(page);
     await waitForServiceWorker(page);
     const cacheName = serviceWorkerCacheName();
-    expect(cacheName).toBe('smarter-eat-shell-v6');
+    expect(cacheName).toBe('smarter-eat-shell-v7');
     const stored = await getStoredCacheUrls(page);
     expect(stored.names).toContain(cacheName);
     expect(
