@@ -1,5 +1,10 @@
 const ERROR_MESSAGES = Object.freeze({
   INVALID_MESSAGE: 'Bitte gib eine Nachricht mit 1 bis 2000 Zeichen ein.',
+  INVALID_PHOTO: 'Bitte wähle zuerst ein Foto aus.',
+  PHOTO_UNSUPPORTED: 'Bitte wähle ein Foto im Format JPEG, PNG oder WebP.',
+  PHOTO_TOO_LARGE: 'Das Foto ist zu groß. Bitte wähle ein Foto mit höchstens 10 MB.',
+  PHOTO_READ_FAILED: 'Das Foto konnte nicht gelesen werden. Bitte wähle ein anderes Foto.',
+  PHOTO_PROCESS_FAILED: 'Das Foto konnte nicht verarbeitet werden. Bitte wähle ein anderes Foto.',
   CHAT_TURN_UNRESOLVED:
     'Bitte schließe zuerst den aktuellen Durchlauf ab (erneut versuchen, manuell erfassen oder ausblenden).',
   TURN_NOT_FOUND: 'Der Chat-Durchlauf wurde nicht gefunden.',

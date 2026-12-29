@@ -557,6 +557,12 @@ test.describe('Einträge vergangener Tage nach heute übernehmen', () => {
     expect(await page.evaluate(() => window.__e2eCopyCalls)).toBe(1);
 
     // Copy still completed in the database once; source remains untouched.
+    // A normal DB query (view navigation) lets PGlite flush the committed
+    // transaction to IndexedDB before the hard reload assertions below.
+    await navigate(page, 'history');
+    await navigate(page, 'today');
+    await expect(page.getByTestId('food-list').locator('li')).toHaveCount(1);
+    await expect(page.getByTestId('food-list')).toContainText('Suppe');
     await reloadApp(page);
     await expect(page.getByTestId('food-list').locator('li')).toHaveCount(1);
     await expect(page.getByTestId('food-list')).toContainText('Suppe');
@@ -635,7 +641,7 @@ test.describe('Einträge vergangener Tage nach heute übernehmen', () => {
       'App ist offline verfügbar.',
     );
     const storedBefore = await getStoredCacheUrls(page);
-    expect(storedBefore.names).toContain('smarter-eat-shell-v5');
+    expect(storedBefore.names).toContain('smarter-eat-shell-v6');
 
     await setOffline(context, page, true);
     await expect(page.getByTestId('network-status')).toHaveText('Offline');
@@ -812,11 +818,11 @@ test.describe('Einträge vergangener Tage nach heute übernehmen', () => {
     expect(overflowAfter.overflow).toBeLessThanOrEqual(0);
   });
 
-  test('FR-4/NFR-1/NFR-2/NFR-6: cache v5, complete precache, schema v2, README docs and static parameterized SQL contracts', async () => {
+  test('FR-4/NFR-1/NFR-2/NFR-6: cache v6, complete precache, schema v2, README docs and static parameterized SQL contracts', async () => {
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v5';");
+    expect(sw).toContain("const CACHE_VERSION = 'v6';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
-    expect(serviceWorkerCacheName()).toBe('smarter-eat-shell-v5');
+    expect(serviceWorkerCacheName()).toBe('smarter-eat-shell-v6');
 
     const precacheUrls = parsePrecacheUrls();
     const precachePaths = precacheUrls
@@ -843,7 +849,7 @@ test.describe('Einträge vergangener Tage nach heute übernehmen', () => {
     expect(readme).toContain("source = 'manual'");
     expect(readme).toMatch(/hängt sie an/);
     expect(readme).toMatch(/Duplikate/);
-    expect(readme).toContain("'v5'");
+    expect(readme).toContain("'v6'");
 
     const dayLog = readRepoText('src/smarter-eat/daily-log/control/day-log.js');
     const copyFoodSql =

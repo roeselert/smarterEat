@@ -34,6 +34,11 @@ const PROPOSAL = JSON.stringify({
   ],
 });
 
+const PHOTO_PAYLOAD_MARKER = 'PHOTO_PAYLOAD_SECRET_9182736450';
+const PHOTO_DATA_URL = `data:image/jpeg;base64,${Buffer.from(
+  PHOTO_PAYLOAD_MARKER,
+).toString('base64')}`;
+
 function createFakeClient() {
   const calls = [];
   let responder = async () => {
@@ -1305,5 +1310,583 @@ describe('chat-conversation control (FR-10, FR-11, FR-12, NFR-4, NFR-8)', () => 
     const unconfiguredState = await harness.chat.clearHistory();
     expect(unconfiguredState.availability).toBe('unconfigured');
     expect(unconfiguredState.messages).toEqual([]);
+  });
+});
+
+describe('photo chat messages (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () => {
+  async function protectedSnapshot() {
+    return {
+      schemaMigration: await db.many('SELECT * FROM schema_migration ORDER BY version'),
+      profile: await db.many('SELECT * FROM profile ORDER BY id'),
+      config: await db.many('SELECT * FROM inference_config ORDER BY id'),
+      days: await db.many('SELECT * FROM day ORDER BY id'),
+      foodEntries: await db.many('SELECT * FROM food_entry ORDER BY id'),
+      movementEntries: await db.many('SELECT * FROM movement_entry ORDER BY id'),
+    };
+  }
+
+  async function readAllRows() {
+    const tables = await db.many(
+      "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+    );
+    const rows = {};
+    for (const table of tables) {
+      rows[table.tablename] = await db.many(`SELECT * FROM ${table.tablename} ORDER BY 1`);
+    }
+    return rows;
+  }
+
+  async function chatRowCounts() {
+    return {
+      messages: await countRows('chat_message'),
+      turns: await countRows('chat_turn'),
+      proposals: await countRows('food_proposal'),
+      items: await countRows('proposal_item'),
+      foodEntries: await countRows('food_entry'),
+      movementEntries: await countRows('movement_entry'),
+    };
+  }
+
+  it('FR-2/NFR-1/NFR-2: sends one multimodal request and atomically persists a proposal turn without storing photo data', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => CLARIFICATION);
+    await harness.chat.sendMessage('Vorherige Frage', { isOnline: true });
+    harness.client.setResponder(async () => PROPOSAL);
+    const protectedBefore = await protectedSnapshot();
+
+    const state = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: '  Mein Mittagessen  ',
+      isOnline: true,
+    });
+
+    expect(harness.client.calls).toHaveLength(2);
+    const call = harness.client.calls[1];
+    expect(call.isOnline).toBe(true);
+    expect(call.config.baseUrl).toBe('https://ai.example.test/v1');
+    expect(call.config.model).toBe('test-model');
+    expect(call.config.apiToken).toBe('test-token');
+    expect(call.messages).toHaveLength(4);
+    expect(call.messages[0].role).toBe('system');
+    expect(call.messages[0].content).toContain(
+      'Wenn ein Foto beigefügt ist, schätze die abgebildete Mahlzeit und beschreibe sie auf Deutsch.',
+    );
+    expect(call.messages[1]).toEqual({ role: 'user', content: 'Vorherige Frage' });
+    expect(call.messages[2]).toEqual({
+      role: 'assistant',
+      content: JSON.parse(CLARIFICATION).message,
+    });
+    expect(call.messages[3]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: 'Bitte schätze die Mahlzeit auf diesem Foto. Zusätzliche Beschreibung des Nutzers: Mein Mittagessen',
+        },
+        { type: 'image_url', image_url: { url: PHOTO_DATA_URL } },
+      ],
+    });
+
+    expect(state.canSend).toBe(true);
+    expect(state.messages).toHaveLength(4);
+    expect(state.messages[2]).toMatchObject({ role: 'user', content: 'Mein Mittagessen' });
+    expect(state.messages[3]).toMatchObject({
+      role: 'assistant',
+      content: JSON.parse(PROPOSAL).message,
+    });
+    expect(state.turns).toHaveLength(2);
+    const photoTurn = state.turns[1];
+    expect(photoTurn).toMatchObject({
+      status: 'answered',
+      targetDate: TODAY,
+      errorKind: null,
+      errorStatus: null,
+    });
+    expect(photoTurn.userMessageId).toBe(state.messages[2].id);
+    expect(photoTurn.assistantMessageId).toBe(state.messages[3].id);
+    expect(state.turns[0]).toMatchObject({ status: 'answered', targetDate: TODAY });
+    expect(state.proposals).toHaveLength(1);
+    const proposal = state.proposals[0];
+    expect(proposal).toMatchObject({ turnId: photoTurn.id, status: 'pending' });
+    expect(proposal.items).toHaveLength(2);
+    expect(proposal.items.map((item) => item.position)).toEqual([0, 1]);
+    expect(proposal.items[0]).toMatchObject({
+      kind: 'food',
+      description: 'Haferflocken mit Milch',
+      kcal: 350,
+    });
+    expect(proposal.items[1]).toMatchObject({
+      kind: 'movement',
+      description: '30 Minuten Joggen',
+      kcal: 300,
+    });
+
+    expect(await protectedSnapshot()).toEqual(protectedBefore);
+    const today = await harness.dayLog.getToday();
+    expect(today.foodEntries).toEqual([]);
+    expect(today.movementEntries).toEqual([]);
+    expect(await chatRowCounts()).toEqual({
+      messages: 4,
+      turns: 2,
+      proposals: 1,
+      items: 2,
+      foodEntries: 0,
+      movementEntries: 0,
+    });
+
+    // Photo data URL, base64 payload and metadata never appear in any table.
+    const serializedRows = JSON.stringify(await readAllRows());
+    expect(serializedRows).not.toContain('data:image');
+    expect(serializedRows).not.toContain(PHOTO_DATA_URL);
+    expect(serializedRows).not.toContain(PHOTO_PAYLOAD_MARKER);
+
+    // Existing confirm flow creates ordinary ai entries from the photo proposal.
+    const confirmed = await harness.chat.confirmProposal(
+      proposal.id,
+      proposal.items.map((item) => ({
+        kind: item.kind,
+        description: item.description,
+        kcal: item.kcal,
+      })),
+    );
+    expect(confirmed.proposals[0].status).toBe('confirmed');
+    const todayAfter = await harness.dayLog.getToday();
+    expect(todayAfter.foodEntries).toHaveLength(1);
+    expect(todayAfter.foodEntries[0]).toMatchObject({
+      description: 'Haferflocken mit Milch',
+      kcal: 350,
+      source: 'ai',
+    });
+    expect(todayAfter.movementEntries).toHaveLength(1);
+    expect(todayAfter.movementEntries[0]).toMatchObject({
+      description: '30 Minuten Joggen',
+      kcal: 300,
+      source: 'ai',
+    });
+
+    // Reload keeps only ordinary text messages and proposal rows.
+    const reloadedChat = createChatConversation({
+      db: harness.db,
+      dailyLog: harness.dayLog,
+      providerConfiguration: harness.providerConfiguration,
+      inferenceClient: harness.client,
+      now: harness.now,
+    });
+    const restored = await reloadedChat.loadState({ isOnline: true });
+    expect(restored.messages).toHaveLength(4);
+    expect(restored.messages.every((message) => typeof message.content === 'string')).toBe(true);
+    expect(JSON.stringify(restored)).not.toContain('data:image');
+    expect(restored.proposals).toHaveLength(1);
+  });
+
+  it('FR-2: persists Foto for empty/whitespace captions and trimmed/maximum captions', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => CLARIFICATION);
+    const baseInstruction = 'Bitte schätze die Mahlzeit auf diesem Foto.';
+
+    const first = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      isOnline: true,
+    });
+    expect(first.messages[0].content).toBe('Foto');
+    let lastCall = harness.client.calls[0];
+    expect(lastCall.messages.at(-1)).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: baseInstruction },
+        { type: 'image_url', image_url: { url: PHOTO_DATA_URL } },
+      ],
+    });
+
+    const second = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: '   ',
+      isOnline: true,
+    });
+    expect(second.messages[2].content).toBe('Foto');
+    lastCall = harness.client.calls[1];
+    expect(lastCall.messages.at(-1).content[0].text).toBe(baseInstruction);
+
+    const third = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: '  Getrimmtes Mittagessen  ',
+      isOnline: true,
+    });
+    expect(third.messages[4].content).toBe('Getrimmtes Mittagessen');
+    lastCall = harness.client.calls[2];
+    expect(lastCall.messages.at(-1).content[0].text).toBe(
+      `${baseInstruction} Zusätzliche Beschreibung des Nutzers: Getrimmtes Mittagessen`,
+    );
+
+    const maxCaption = 'x'.repeat(2000);
+    const fourth = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: maxCaption,
+      isOnline: true,
+    });
+    expect(fourth.messages[6].content).toBe(maxCaption);
+    expect(fourth.messages[6].content).toHaveLength(2000);
+
+    const countsBeforeInvalid = await chatRowCounts();
+    const callsBeforeInvalid = harness.client.calls.length;
+    for (const text of ['x'.repeat(2001), null, 42, {}]) {
+      await expect(
+        harness.chat.sendPhotoMessage({
+          photoDataUrl: PHOTO_DATA_URL,
+          text,
+          isOnline: true,
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
+    }
+    expect(harness.client.calls).toHaveLength(callsBeforeInvalid);
+    expect(await chatRowCounts()).toEqual(countsBeforeInvalid);
+  });
+
+  it('FR-2: clarification photo turn persists text history and follow-up text chat has no image history', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => CLARIFICATION);
+    const photoState = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: 'Salat mit Feta',
+      isOnline: true,
+    });
+    expect(photoState.messages.map((message) => message.content)).toEqual([
+      'Salat mit Feta',
+      JSON.parse(CLARIFICATION).message,
+    ]);
+    expect(photoState.proposals).toEqual([]);
+    expect(photoState.turns).toHaveLength(1);
+    expect(photoState.turns[0]).toMatchObject({
+      status: 'answered',
+      targetDate: TODAY,
+      errorKind: null,
+      errorStatus: null,
+    });
+    expect(await countRows('food_proposal')).toBe(0);
+    expect(await countRows('food_entry')).toBe(0);
+
+    harness.client.setResponder(async () => CLARIFICATION);
+    const followUp = await harness.chat.sendMessage('Ich habe die Hälfte gegessen', {
+      isOnline: true,
+    });
+    expect(harness.client.calls).toHaveLength(2);
+    const followCall = harness.client.calls[1];
+    expect(followCall.messages).toEqual([
+      { role: 'system', content: expect.any(String) },
+      { role: 'user', content: 'Salat mit Feta' },
+      { role: 'assistant', content: JSON.parse(CLARIFICATION).message },
+      { role: 'user', content: 'Ich habe die Hälfte gegessen' },
+    ]);
+    expect(JSON.stringify(followCall.messages)).not.toContain('data:image');
+    expect(JSON.stringify(followCall.messages)).not.toContain(PHOTO_DATA_URL);
+    expect(followUp.messages).toHaveLength(4);
+  });
+
+  it('FR-2: sends system prompt plus last 20 persisted text messages before the photo message', async () => {
+    const harness = await createHarness();
+    for (let index = 0; index < 25; index += 1) {
+      await harness.db.query('INSERT INTO chat_message (role, content) VALUES ($1, $2)', [
+        index % 2 === 0 ? 'user' : 'assistant',
+        `Nachricht ${index}`,
+      ]);
+    }
+    harness.client.setResponder(async () => CLARIFICATION);
+    await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: 'Neu',
+      isOnline: true,
+    });
+
+    const call = harness.client.calls[0];
+    expect(call.messages).toHaveLength(22);
+    expect(call.messages[0].role).toBe('system');
+    expect(call.messages[1]).toEqual({ role: 'assistant', content: 'Nachricht 5' });
+    expect(call.messages[20]).toEqual({ role: 'user', content: 'Nachricht 24' });
+    expect(call.messages.slice(1, 21).every((message) => typeof message.content === 'string')).toBe(
+      true,
+    );
+    expect(JSON.stringify(call.messages.slice(1, 21))).not.toContain('data:image');
+    expect(JSON.stringify(call.messages.slice(1, 21))).not.toContain('Nachricht 0');
+    expect(call.messages[21].role).toBe('user');
+    expect(Array.isArray(call.messages[21].content)).toBe(true);
+    expect(call.messages[21].content[0].text).toContain('Neu');
+    expect(call.messages[21].content[1]).toEqual({
+      type: 'image_url',
+      image_url: { url: PHOTO_DATA_URL },
+    });
+    expect(call.messages.filter((message) => message.content === 'Nachricht 24')).toHaveLength(1);
+  });
+
+  it('FR-2/FR-3/NFR-1: rejects invalid photo/caption payloads before any request or DB write', async () => {
+    const harness = await createHarness();
+    const countsBefore = await chatRowCounts();
+    const protectedBefore = await protectedSnapshot();
+
+    const invalidPhotos = [
+      undefined,
+      null,
+      '',
+      42,
+      'blob:http://127.0.0.1:4173/1234',
+      'http://127.0.0.1:4173/photo.jpg',
+      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      `${PHOTO_DATA_URL}\n`,
+      'data:image/jpeg;base64,***',
+    ];
+    for (const photoDataUrl of invalidPhotos) {
+      await expect(
+        harness.chat.sendPhotoMessage({ photoDataUrl, text: '', isOnline: true }),
+      ).rejects.toMatchObject({ code: 'INVALID_PHOTO' });
+    }
+    const prefix = 'data:image/jpeg;base64,';
+    const tooLong =
+      prefix + 'A'.repeat(4 * 1024 * 1024 - prefix.length + 1);
+    await expect(
+      harness.chat.sendPhotoMessage({ photoDataUrl: tooLong, isOnline: true }),
+    ).rejects.toMatchObject({ code: 'PHOTO_TOO_LARGE' });
+    for (const text of ['x'.repeat(2001), null, 42]) {
+      await expect(
+        harness.chat.sendPhotoMessage({
+          photoDataUrl: PHOTO_DATA_URL,
+          text,
+          isOnline: true,
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
+    }
+
+    expect(harness.client.calls).toHaveLength(0);
+    expect(await chatRowCounts()).toEqual(countsBefore);
+    expect(await protectedSnapshot()).toEqual(protectedBefore);
+  });
+
+  it('FR-3: rejects unconfigured photo sends without a request or DB write (validation runs first)', async () => {
+    const harness = await createHarness({ configured: false });
+    await expect(
+      harness.chat.sendPhotoMessage({ photoDataUrl: PHOTO_DATA_URL, text: 'x', isOnline: true }),
+    ).rejects.toMatchObject({ code: 'INFERENCE_UNCONFIGURED' });
+    await expect(
+      harness.chat.sendPhotoMessage({ photoDataUrl: 'blob:x', isOnline: true }),
+    ).rejects.toMatchObject({ code: 'INVALID_PHOTO' });
+    expect(harness.client.calls).toHaveLength(0);
+    expect(await chatRowCounts()).toEqual({
+      messages: 0,
+      turns: 0,
+      proposals: 0,
+      items: 0,
+      foodEntries: 0,
+      movementEntries: 0,
+    });
+  });
+
+  it('FR-3: rejects offline photo sends before inference or persistence', async () => {
+    const harness = await createHarness();
+    await expect(
+      harness.chat.sendPhotoMessage({ photoDataUrl: PHOTO_DATA_URL, isOnline: false }),
+    ).rejects.toMatchObject({ code: 'INFERENCE_OFFLINE' });
+    expect(harness.client.calls).toHaveLength(0);
+    expect(await chatRowCounts()).toEqual({
+      messages: 0,
+      turns: 0,
+      proposals: 0,
+      items: 0,
+      foodEntries: 0,
+      movementEntries: 0,
+    });
+  });
+
+  it('FR-3: rejects photo sends while latest turn is pending or failed without request/write', async () => {
+    const harness = await createHarness();
+    let resolveResponse;
+    let markStarted;
+    const started = new Promise((resolve) => {
+      markStarted = resolve;
+    });
+    harness.client.setResponder(
+      () =>
+        new Promise((resolve) => {
+          resolveResponse = resolve;
+          markStarted();
+        }),
+    );
+    const pendingSend = harness.chat.sendMessage('Langsam', { isOnline: true });
+    await started;
+    const callsWhilePending = harness.client.calls.length;
+    const rowsWhilePending = await chatRowCounts();
+    await expect(
+      harness.chat.sendPhotoMessage({ photoDataUrl: PHOTO_DATA_URL, isOnline: true }),
+    ).rejects.toMatchObject({ code: 'CHAT_TURN_UNRESOLVED' });
+    expect(harness.client.calls).toHaveLength(callsWhilePending);
+    expect(await chatRowCounts()).toEqual(rowsWhilePending);
+    resolveResponse(CLARIFICATION);
+    await pendingSend;
+
+    harness.client.setResponder(async () => {
+      throw new InferenceError('http', 500);
+    });
+    await harness.chat.sendMessage('Fehler', { isOnline: true });
+    const callsWhileFailed = harness.client.calls.length;
+    const rowsWhileFailed = await chatRowCounts();
+    await expect(
+      harness.chat.sendPhotoMessage({ photoDataUrl: PHOTO_DATA_URL, isOnline: true }),
+    ).rejects.toMatchObject({ code: 'CHAT_TURN_UNRESOLVED' });
+    expect(harness.client.calls).toHaveLength(callsWhileFailed);
+    expect(await chatRowCounts()).toEqual(rowsWhileFailed);
+  });
+
+  it('FR-3/NFR-2: inference failures write no rows and a later retry persists only the success turn', async () => {
+    const harness = await createHarness();
+    const countsBefore = await chatRowCounts();
+    const protectedBefore = await protectedSnapshot();
+    const rowsBefore = await readAllRows();
+    const cases = [
+      {
+        responder: async () => {
+          throw new InferenceError('network');
+        },
+        kind: 'network',
+        status: null,
+      },
+      {
+        responder: async () => {
+          throw new InferenceError('timeout');
+        },
+        kind: 'timeout',
+        status: null,
+      },
+      {
+        responder: async () => {
+          throw new InferenceError('http', 503);
+        },
+        kind: 'http',
+        status: 503,
+      },
+      { responder: async () => '{"kind":', kind: 'invalid_response', status: null },
+      {
+        responder: async () => JSON.stringify({ kind: 'proposal', message: 'x', items: [] }),
+        kind: 'invalid_response',
+        status: null,
+      },
+      {
+        responder: async () => ({ kind: 'clarification', message: '', items: [] }),
+        kind: 'invalid_response',
+        status: null,
+      },
+      {
+        responder: async () => {
+          throw new Error('unexpected boom');
+        },
+        kind: 'invalid_response',
+        status: null,
+      },
+    ];
+
+    for (const [index, testCase] of cases.entries()) {
+      harness.client.setResponder(testCase.responder);
+      let caught;
+      try {
+        await harness.chat.sendPhotoMessage({
+          photoDataUrl: PHOTO_DATA_URL,
+          text: 'Retry',
+          isOnline: true,
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(InferenceError);
+      expect(caught.kind).toBe(testCase.kind);
+      expect(caught.status).toBe(testCase.status);
+      expect(harness.client.calls).toHaveLength(index + 1);
+      expect(await chatRowCounts()).toEqual(countsBefore);
+      expect(await protectedSnapshot()).toEqual(protectedBefore);
+      expect(await readAllRows()).toEqual(rowsBefore);
+      const state = await harness.chat.loadState({ isOnline: true });
+      expect(state.messages).toEqual([]);
+      expect(state.turns).toEqual([]);
+      expect(state.canSend).toBe(true);
+    }
+
+    harness.client.setResponder(async () => CLARIFICATION);
+    const state = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: 'Retry',
+      isOnline: true,
+    });
+    expect(harness.client.calls).toHaveLength(cases.length + 1);
+    expect(await chatRowCounts()).toEqual({
+      messages: 2,
+      turns: 1,
+      proposals: 0,
+      items: 0,
+      foodEntries: 0,
+      movementEntries: 0,
+    });
+    expect(state.turns).toHaveLength(1);
+    expect(state.turns[0].status).toBe('answered');
+    expect(state.messages.map((message) => message.content)).toEqual([
+      'Retry',
+      JSON.parse(CLARIFICATION).message,
+    ]);
+  });
+
+  it('FR-3/NFR-2: rolls back all rows when success persistence transaction fails', async () => {
+    const harness = await createHarness();
+    harness.client.setResponder(async () => PROPOSAL);
+    const protectedBefore = await protectedSnapshot();
+    const wrappedDb = {
+      query: (...args) => harness.db.query(...args),
+      one: (...args) => harness.db.one(...args),
+      many: (...args) => harness.db.many(...args),
+      async transaction(callback) {
+        return harness.db.transaction(async (tx) => {
+          await callback(tx);
+          throw new Error('forced photo persistence failure');
+        });
+      },
+    };
+    const failingChat = createChatConversation({
+      db: wrappedDb,
+      dailyLog: harness.dayLog,
+      providerConfiguration: harness.providerConfiguration,
+      inferenceClient: harness.client,
+      now: harness.now,
+    });
+
+    await expect(
+      failingChat.sendPhotoMessage({
+        photoDataUrl: PHOTO_DATA_URL,
+        text: 'Rollback',
+        isOnline: true,
+      }),
+    ).rejects.toThrow('forced photo persistence failure');
+    expect(await chatRowCounts()).toEqual({
+      messages: 0,
+      turns: 0,
+      proposals: 0,
+      items: 0,
+      foodEntries: 0,
+      movementEntries: 0,
+    });
+    expect(await protectedSnapshot()).toEqual(protectedBefore);
+    const serialized = JSON.stringify(await readAllRows());
+    expect(serialized).not.toContain('data:image');
+    expect(serialized).not.toContain(PHOTO_DATA_URL);
+
+    // A subsequent success persists exactly one photo turn.
+    const recovered = await harness.chat.sendPhotoMessage({
+      photoDataUrl: PHOTO_DATA_URL,
+      text: 'Rollback',
+      isOnline: true,
+    });
+    expect(harness.client.calls).toHaveLength(2);
+    expect(await chatRowCounts()).toEqual({
+      messages: 2,
+      turns: 1,
+      proposals: 1,
+      items: 2,
+      foodEntries: 0,
+      movementEntries: 0,
+    });
+    expect(recovered.turns[0].status).toBe('answered');
+    expect(recovered.proposals[0].status).toBe('pending');
   });
 });

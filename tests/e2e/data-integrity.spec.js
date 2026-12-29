@@ -75,7 +75,10 @@ test.describe('Data integrity, SQL injection safety and transaction atomicity', 
     await page.getByTestId('entry-kcal').fill('120');
     await page.getByTestId('entry-save').click();
     await expect(foodList).toContainText(htmlPayload);
-    await expect(page.locator('img')).toHaveCount(0);
+    await expect(
+      page.locator('img:not([data-testid="chat-photo-image"])'),
+    ).toHaveCount(0);
+    expect(await page.getByTestId('chat-photo-image').getAttribute('src')).toBeNull();
     expect(await page.evaluate(() => window.__xss ?? null)).toBeNull();
 
     await reloadApp(page);

@@ -241,6 +241,8 @@ test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
     await tabToTestId(page, 'chat-input');
     await page.keyboard.type('Haferflocken und Joggen');
     await page.keyboard.press('Tab');
+    expect(await activeTestId(page)).toBe('chat-photo-select');
+    await page.keyboard.press('Tab');
     expect(await activeTestId(page)).toBe('chat-send');
     await page.keyboard.press('Enter');
     await waitForChatMessages(page, 2);

@@ -16,6 +16,7 @@ export function buildSystemPrompt() {
     '- Frage bei unklaren Mengen, Portionen oder Zubereitungen genau eine kurze Rückfrage (kind "clarification") und schlage noch keine Einträge vor.',
     '- Wenn die Eingabe kein Essen, Trinken oder keine Bewegung beschreibt oder unklar ist, stelle eine Rückfrage.',
     '- Verwende keine nicht-lebensmittelbezogenen oder nicht-bewegungsbezogenen Einträge.',
+    '- Wenn ein Foto beigefügt ist, schätze die abgebildete Mahlzeit und beschreibe sie auf Deutsch.',
   ].join('\n');
 }
 
@@ -29,4 +30,25 @@ export function buildMessages(persistedMessages = []) {
       content: String(message.content),
     }));
   return [{ role: 'system', content: buildSystemPrompt() }, ...recent];
+}
+
+export function buildPhotoMessages(
+  persistedMessages = [],
+  { photoDataUrl, caption = '' } = {},
+) {
+  const trimmedCaption = typeof caption === 'string' ? caption.trim() : '';
+  const instruction =
+    trimmedCaption.length > 0
+      ? `Bitte schätze die Mahlzeit auf diesem Foto. Zusätzliche Beschreibung des Nutzers: ${trimmedCaption}`
+      : 'Bitte schätze die Mahlzeit auf diesem Foto.';
+  return [
+    ...buildMessages(persistedMessages),
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: instruction },
+        { type: 'image_url', image_url: { url: photoDataUrl } },
+      ],
+    },
+  ];
 }

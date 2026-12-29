@@ -3,6 +3,10 @@ import {
   createManualFallbackForm,
   turnFailureMessage,
 } from './manual-fallback-form.js';
+import { preparePhotoFile } from './photo-input.js';
+
+const PHOTO_NOTE_TEXT =
+  'Das Foto wird an den in den Einstellungen konfigurierten KI-Anbieter gesendet und nicht lokal gespeichert. Das Modell muss Bilder unterstützen.';
 
 function isOnlineNow() {
   return globalThis.navigator?.onLine !== false;
@@ -29,6 +33,7 @@ export function mountChatView(
   let disposed = false;
   let state = null;
   let busy = false;
+  let pendingPhotoDataUrl = null;
   const drafts = new Map();
   chatCounter += 1;
   const suffix = String(chatCounter);
@@ -90,7 +95,67 @@ export function mountChatView(
   sendButton.textContent = 'Senden';
   sendButton.dataset.testid = 'chat-send';
 
-  chatForm.append(createLabeledControl('Nachricht', chatInput), sendButton);
+  const photoSelectButton = document.createElement('button');
+  photoSelectButton.type = 'button';
+  photoSelectButton.className = 'secondary';
+  photoSelectButton.textContent = 'Foto hinzufügen';
+  photoSelectButton.dataset.testid = 'chat-photo-select';
+
+  const photoInput = document.createElement('input');
+  photoInput.id = `chat-photo-input-${suffix}`;
+  photoInput.type = 'file';
+  photoInput.accept = 'image/*';
+  photoInput.setAttribute('capture', 'environment');
+  photoInput.dataset.testid = 'chat-photo-input';
+  photoInput.hidden = true;
+  photoSelectButton.setAttribute('aria-controls', photoInput.id);
+
+  const photoControls = document.createElement('div');
+  photoControls.className = 'chat-photo-controls';
+  photoControls.append(photoSelectButton, photoInput);
+
+  const photoPreview = document.createElement('div');
+  photoPreview.className = 'chat-photo-preview';
+  photoPreview.dataset.testid = 'chat-photo-preview';
+  photoPreview.hidden = true;
+
+  const photoImage = document.createElement('img');
+  photoImage.className = 'chat-photo-image';
+  photoImage.dataset.testid = 'chat-photo-image';
+  photoImage.alt = 'Vorschau des ausgewählten Fotos';
+
+  const photoNote = document.createElement('p');
+  photoNote.className = 'chat-photo-note';
+  photoNote.dataset.testid = 'chat-photo-note';
+  photoNote.textContent = PHOTO_NOTE_TEXT;
+
+  const photoStatus = document.createElement('p');
+  photoStatus.className = 'chat-photo-status';
+  photoStatus.dataset.testid = 'chat-photo-status';
+  photoStatus.setAttribute('role', 'status');
+
+  const photoActionButtons = document.createElement('div');
+  photoActionButtons.className = 'form-actions';
+
+  const photoSendButton = document.createElement('button');
+  photoSendButton.type = 'button';
+  photoSendButton.textContent = 'Foto senden';
+  photoSendButton.dataset.testid = 'chat-photo-send';
+
+  const photoRemoveButton = document.createElement('button');
+  photoRemoveButton.type = 'button';
+  photoRemoveButton.className = 'secondary';
+  photoRemoveButton.textContent = 'Foto entfernen';
+  photoRemoveButton.dataset.testid = 'chat-photo-remove';
+
+  photoActionButtons.append(photoSendButton, photoRemoveButton);
+  photoPreview.append(photoImage, photoNote, photoStatus, photoActionButtons);
+
+  chatForm.append(
+    createLabeledControl('Nachricht', chatInput),
+    photoControls,
+    sendButton,
+  );
 
   section.append(
     header,
@@ -100,6 +165,7 @@ export function mountChatView(
     proposalHost,
     unavailableHost,
     chatError,
+    photoPreview,
     chatForm,
   );
   container.replaceChildren(section);
@@ -111,6 +177,25 @@ export function mountChatView(
 
   function setChatError(message) {
     chatError.textContent = message;
+  }
+
+  function clearPhotoStatus() {
+    photoStatus.textContent = '';
+  }
+
+  function setPhotoStatus(message) {
+    photoStatus.textContent = message;
+  }
+
+  function renderPhotoPreview() {
+    if (pendingPhotoDataUrl) {
+      photoImage.src = pendingPhotoDataUrl;
+      photoPreview.hidden = false;
+    } else {
+      photoImage.removeAttribute('src');
+      photoPreview.hidden = true;
+    }
+    updateChatControls();
   }
 
   async function notifyDayChanged() {
@@ -128,9 +213,13 @@ export function mountChatView(
   }
 
   function updateChatControls() {
-    const canInteract = Boolean(state && state.canSend && !busy);
+    const canInteract = Boolean(state && state.canSend && !busy && !disposed);
     chatInput.disabled = !canInteract;
-    sendButton.disabled = !canInteract;
+    sendButton.disabled = !canInteract || Boolean(pendingPhotoDataUrl);
+    photoSelectButton.disabled = !canInteract;
+    photoInput.disabled = !canInteract;
+    photoSendButton.disabled = !canInteract || !pendingPhotoDataUrl;
+    photoRemoveButton.disabled = disposed || busy;
     clearButton.disabled =
       !state || busy || state.messages.length === 0 || isLatestTurnPending();
     if (state && !state.canSend && state.availability !== 'available') {
@@ -164,6 +253,118 @@ export function mountChatView(
       renderState();
     } catch (error) {
       if (!disposed) {
+        setChatError(chatErrorMessage(error));
+      }
+    } finally {
+      busy = false;
+      if (!disposed) {
+        updateChatControls();
+      }
+    }
+  });
+
+  photoSelectButton.addEventListener('click', () => {
+    if (disposed || busy || !state || !state.canSend) {
+      return;
+    }
+    photoInput.click();
+  });
+
+  photoInput.addEventListener('change', async () => {
+    if (disposed) {
+      photoInput.value = '';
+      return;
+    }
+    if (busy) {
+      photoInput.value = '';
+      return;
+    }
+    const file = photoInput.files && photoInput.files[0];
+    if (!file) {
+      photoInput.value = '';
+      return;
+    }
+    clearChatError();
+    clearPhotoStatus();
+    pendingPhotoDataUrl = null;
+    renderPhotoPreview();
+    busy = true;
+    updateChatControls();
+    setPhotoStatus('Foto wird vorbereitet …');
+    try {
+      const dataUrl = await preparePhotoFile(file);
+      if (disposed) {
+        return;
+      }
+      pendingPhotoDataUrl = dataUrl;
+      renderPhotoPreview();
+      clearPhotoStatus();
+    } catch (error) {
+      if (!disposed) {
+        pendingPhotoDataUrl = null;
+        renderPhotoPreview();
+        clearPhotoStatus();
+        setChatError(chatErrorMessage(error));
+      }
+    } finally {
+      photoInput.value = '';
+      busy = false;
+      if (!disposed) {
+        updateChatControls();
+      }
+    }
+  });
+
+  photoRemoveButton.addEventListener('click', () => {
+    if (disposed || busy) {
+      return;
+    }
+    pendingPhotoDataUrl = null;
+    photoInput.value = '';
+    clearPhotoStatus();
+    clearChatError();
+    renderPhotoPreview();
+    if (!disposed && photoSelectButton.isConnected) {
+      photoSelectButton.focus();
+    }
+  });
+
+  photoSendButton.addEventListener('click', async () => {
+    if (
+      disposed ||
+      busy ||
+      !state ||
+      !state.canSend ||
+      !pendingPhotoDataUrl
+    ) {
+      return;
+    }
+    clearChatError();
+    busy = true;
+    updateChatControls();
+    setPhotoStatus('Foto wird ausgewertet …');
+    try {
+      const nextState = await chatConversation.sendPhotoMessage({
+        photoDataUrl: pendingPhotoDataUrl,
+        text: chatInput.value,
+        isOnline: isOnlineNow(),
+      });
+      if (disposed) {
+        return;
+      }
+      pendingPhotoDataUrl = null;
+      photoInput.value = '';
+      chatInput.value = '';
+      clearPhotoStatus();
+      state = nextState;
+      renderPhotoPreview();
+      renderState();
+      if (chatInput.isConnected) {
+        chatInput.focus();
+      }
+    } catch (error) {
+      if (!disposed) {
+        clearPhotoStatus();
         setChatError(chatErrorMessage(error));
       }
     } finally {
@@ -523,7 +724,7 @@ export function mountChatView(
 
   chatForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (disposed || busy || !state || !state.canSend) {
+    if (disposed || busy || !state || !state.canSend || pendingPhotoDataUrl) {
       return;
     }
     busy = true;
@@ -570,6 +771,11 @@ export function mountChatView(
     },
     destroy() {
       disposed = true;
+      pendingPhotoDataUrl = null;
+      photoInput.value = '';
+      photoImage.removeAttribute('src');
+      photoPreview.hidden = true;
+      clearPhotoStatus();
       window.removeEventListener('online', onConnectivityChange);
       window.removeEventListener('offline', onConnectivityChange);
       document.removeEventListener('smarter-eat:config-changed', onConnectivityChange);

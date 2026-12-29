@@ -1166,7 +1166,10 @@ test.describe('Daten exportieren und importieren', () => {
     await expect(page.getByTestId('chat-message')).toHaveCount(4);
     await expect(page.getByTestId('chat-message').nth(1)).toContainText(htmlPayload);
     await expect(page.getByTestId('chat-message').nth(3)).toContainText(sqlPayload);
-    await expect(page.locator('img')).toHaveCount(0);
+    await expect(
+      page.locator('img:not([data-testid="chat-photo-image"])'),
+    ).toHaveCount(0);
+    expect(await page.getByTestId('chat-photo-image').getAttribute('src')).toBeNull();
     expect(await page.evaluate(() => window.__xss ?? null)).toBeNull();
     expect(await getCspViolations(page)).toEqual([]);
 
@@ -1239,7 +1242,7 @@ test.describe('Daten exportieren und importieren', () => {
     context,
   }) => {
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v5';");
+    expect(sw).toContain("const CACHE_VERSION = 'v6';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     for (const file of [
       'src/smarter-eat/data-backup/boundary/backup-section.js',

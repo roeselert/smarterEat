@@ -720,6 +720,51 @@ form {
   margin-top: 0.6rem;
 }
 
+.chat-photo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.chat-photo-preview {
+  margin: 0.6rem 0;
+  padding: 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  min-width: 0;
+}
+
+.chat-photo-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 0 0.5rem;
+  border-radius: var(--radius);
+}
+
+.chat-photo-note {
+  margin: 0 0 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.chat-photo-status {
+  margin: 0 0 0.5rem;
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.chat-photo-status:empty {
+  display: none;
+}
+
+.chat-photo-preview .form-actions {
+  margin-top: 0;
+}
+
 .chat-failure,
 .proposal-review,
 .manual-fallback {

@@ -1,7 +1,12 @@
 import { toLocalDateKey } from '../../daily-log/control/local-date.js';
 import { InferenceError } from '../entity/inference-error.js';
+import {
+  normalizePhotoCaption,
+  photoUserMessageText,
+  validatePhotoDataUrl,
+} from '../entity/meal-photo.js';
 import { ProposalItem } from '../entity/proposal-item.js';
-import { buildMessages } from './prompt.js';
+import { buildMessages, buildPhotoMessages } from './prompt.js';
 import { parseModelContent, validateModelResponse } from './response-parser.js';
 
 function chatError(code, message) {
@@ -323,6 +328,63 @@ export function createChatConversation({
     return loadState({ isOnline: online });
   }
 
+  async function sendPhotoMessage({ photoDataUrl, text = '', isOnline } = {}) {
+    const photo = validatePhotoDataUrl(photoDataUrl);
+    const caption = normalizePhotoCaption(text);
+    const online = resolveOnline(isOnline);
+    const config = await providerConfiguration.getConfiguration();
+    if (!config.isConfigured()) {
+      throw chatError(
+        'INFERENCE_UNCONFIGURED',
+        'Die KI ist nicht konfiguriert. Bitte URL, Token und Modell in den Einstellungen speichern oder Einträge manuell erfassen.',
+      );
+    }
+    if (!online) {
+      throw chatError(
+        'INFERENCE_OFFLINE',
+        'Du bist offline. Die KI ist nicht erreichbar; du kannst Einträge manuell erfassen.',
+      );
+    }
+    const latest = await getLatestTurn();
+    if (latest && (latest.status === 'pending' || latest.status === 'failed')) {
+      throw chatError(
+        'CHAT_TURN_UNRESOLVED',
+        'Bitte warte auf die aktuelle Antwort oder versuche es erneut bzw. erfasse den Eintrag manuell.',
+      );
+    }
+
+    const targetDate = toLocalDateKey(now());
+    const persistedMessages = await loadMessagesUpTo(db, null);
+    const messages = buildPhotoMessages(persistedMessages, {
+      photoDataUrl: photo,
+      caption,
+    });
+
+    let parsed;
+    try {
+      parsed = await callAndParse(config, messages, online);
+    } catch (error) {
+      throw toInferenceError(error);
+    }
+
+    await db.transaction(async (tx) => {
+      const userMessage = await tx.one(
+        'INSERT INTO chat_message (role, content) VALUES ($1, $2) RETURNING *',
+        ['user', photoUserMessageText(caption)],
+      );
+      const turn = await tx.one(
+        `
+        INSERT INTO chat_turn (user_message_id, target_date, status)
+        VALUES ($1, $2, $3)
+        RETURNING *
+        `,
+        [userMessage.id, targetDate, 'pending'],
+      );
+      await storeAssistantResult(tx, { turnId: turn.id, parsed });
+    });
+    return loadState({ isOnline: online });
+  }
+
   async function retryTurn(turnId, { isOnline } = {}) {
     const id = Number(turnId);
     if (!Number.isSafeInteger(id)) {
@@ -584,6 +646,7 @@ export function createChatConversation({
   return {
     loadState,
     sendMessage,
+    sendPhotoMessage,
     retryTurn,
     clearHistory,
     dismissTurn,

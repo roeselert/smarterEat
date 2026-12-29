@@ -7,7 +7,7 @@
  * PRECACHE_URLS when files are added or removed. Cache-first responses mean
  * clients keep the previous version until the cache name changes.
  */
-const CACHE_VERSION = 'v5';
+const CACHE_VERSION = 'v6';
 const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;
 const APP_SHELL_URL = './index.html';
 
@@ -50,12 +50,14 @@ const PRECACHE_URLS = [
   './src/smarter-eat/chat-nutrition/entity/chat-message.js',
   './src/smarter-eat/chat-nutrition/entity/chat-turn.js',
   './src/smarter-eat/chat-nutrition/entity/food-proposal.js',
+  './src/smarter-eat/chat-nutrition/entity/meal-photo.js',
   './src/smarter-eat/chat-nutrition/entity/proposal-item.js',
   './src/smarter-eat/chat-nutrition/control/prompt.js',
   './src/smarter-eat/chat-nutrition/control/response-parser.js',
   './src/smarter-eat/chat-nutrition/control/chat-conversation.js',
   './src/smarter-eat/chat-nutrition/boundary/inference-client.js',
   './src/smarter-eat/chat-nutrition/boundary/manual-fallback-form.js',
+  './src/smarter-eat/chat-nutrition/boundary/photo-input.js',
   './src/smarter-eat/chat-nutrition/boundary/chat-view.js',
   './vendor/pglite/index.js',
   './vendor/pglite/pglite.js',

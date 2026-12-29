@@ -16,6 +16,31 @@ describe('chat error messages for maintenance actions (FR-2, FR-3)', () => {
     }
   });
 
+  it('FR-1/FR-3/NFR-3: maps all photo error codes to exact German messages without leaking codes', () => {
+    const expected = {
+      INVALID_PHOTO: 'Bitte wähle zuerst ein Foto aus.',
+      PHOTO_UNSUPPORTED: 'Bitte wähle ein Foto im Format JPEG, PNG oder WebP.',
+      PHOTO_TOO_LARGE: 'Das Foto ist zu groß. Bitte wähle ein Foto mit höchstens 10 MB.',
+      PHOTO_READ_FAILED: 'Das Foto konnte nicht gelesen werden. Bitte wähle ein anderes Foto.',
+      PHOTO_PROCESS_FAILED:
+        'Das Foto konnte nicht verarbeitet werden. Bitte wähle ein anderes Foto.',
+    };
+    for (const [code, message] of Object.entries(expected)) {
+      expect(chatErrorMessage({ code })).toBe(message);
+      expect(chatErrorMessage({ code })).not.toContain(code);
+      expect(chatErrorMessage({ code })).not.toContain('_');
+      expect(chatErrorMessage({ code })).not.toMatch(/PHOTO|INVALID/);
+    }
+    expect(chatErrorMessage({ code: 'INVALID_MESSAGE' })).toBe(
+      'Bitte gib eine Nachricht mit 1 bis 2000 Zeichen ein.',
+    );
+    for (const code of ['INFERENCE_UNCONFIGURED', 'INFERENCE_OFFLINE']) {
+      expect(chatErrorMessage({ code })).toContain(
+        code === 'INFERENCE_OFFLINE' ? 'Du bist offline.' : 'Die KI ist nicht konfiguriert.',
+      );
+    }
+  });
+
   it('keeps existing fallbacks for unknown errors, strings and inference kinds', () => {
     expect(chatErrorMessage(null)).toBe(
       'Die Aktion ist fehlgeschlagen. Bitte erneut versuchen.',
