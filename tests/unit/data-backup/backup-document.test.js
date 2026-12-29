@@ -200,6 +200,41 @@ function minimalDocument(mutate = () => {}) {
   return document;
 }
 
+function schema3Document(mutate = () => {}) {
+  const document = makeDocument((doc) => {
+    doc.schemaVersion = 3;
+    doc.data.appSettings = {
+      calorieRecommendationEnabled: true,
+      updatedAt: '2026-05-15T09:55:00.000Z',
+    };
+    doc.data.calorieRecommendations = [
+      {
+        dayId: 2,
+        mealDescription: 'Haferflocken',
+        mealKcal: 350,
+        recommendationText: 'Nächstes Mal eine kleinere Portion wählen und 70 kcal sparen.',
+        createdAt: '2026-05-15T09:50:00.000Z',
+        updatedAt: '2026-05-15T09:50:00.000Z',
+      },
+    ];
+  });
+  mutate(document);
+  return document;
+}
+
+function minimalSchema3Document(mutate = () => {}) {
+  const document = minimalDocument((doc) => {
+    doc.schemaVersion = 3;
+    doc.data.appSettings = {
+      calorieRecommendationEnabled: false,
+      updatedAt: '2026-05-15T10:00:00.000Z',
+    };
+    doc.data.calorieRecommendations = [];
+  });
+  mutate(document);
+  return document;
+}
+
 function captureError(fn) {
   try {
     fn();
@@ -246,9 +281,16 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
           model: '',
           updatedAt: '2026-05-14T08:30:00.000Z',
         },
+        appSettings: {
+          calorieRecommendationEnabled: false,
+          updatedAt: '2026-05-15T10:00:00.000Z',
+        },
+        calorieRecommendations: [],
       },
     });
     expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.data.appSettings)).toBe(true);
+    expect(Object.isFrozen(result.data.calorieRecommendations)).toBe(true);
     expect(Object.isFrozen(result.data)).toBe(true);
     expect(Object.isFrozen(result.data.days)).toBe(true);
     expect(Object.isFrozen(result.data.inferenceConfig)).toBe(true);
@@ -300,7 +342,14 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
       'exportedAt',
       'data',
     ]);
+    expect(result.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: '2026-05-15T10:00:00.000Z',
+    });
+    expect(result.data.calorieRecommendations).toEqual([]);
     expect(Object.keys(result.data).sort()).toEqual([
+      'appSettings',
+      'calorieRecommendations',
       'chatMessages',
       'chatTurns',
       'days',
@@ -343,10 +392,31 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     expect(envelope.schemaVersion).toBe(2);
     expect(envelope.exportedAt).toBe('2026-05-15T10:00:00.000Z');
     expect(envelope.data.profile.sex).toBe('female');
+    expect(envelope.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: '2026-05-15T10:00:00.000Z',
+    });
+    expect(envelope.data.calorieRecommendations).toEqual([]);
     expect(Object.isFrozen(envelope)).toBe(true);
     expect(captureError(() => buildBackupEnvelope({ data: { profile: null }, exportedAt: '2026-05-15T10:00:00.000Z', schemaVersion: 2 })).code).toBe(
       'INVALID_BACKUP',
     );
+
+    const schema3Envelope = buildBackupEnvelope({
+      data: structuredClone(schema3Document().data),
+      exportedAt: new Date('2026-05-15T10:00:00.000Z'),
+      schemaVersion: 3,
+    });
+    expect(schema3Envelope.schemaVersion).toBe(3);
+    expect(schema3Envelope.data.appSettings.calorieRecommendationEnabled).toBe(true);
+    expect(schema3Envelope.data.calorieRecommendations).toHaveLength(1);
+    expect(captureError(() =>
+      buildBackupEnvelope({
+        data: structuredClone(BASE_DOCUMENT.data),
+        exportedAt: new Date('2026-05-15T10:00:00.000Z'),
+        schemaVersion: 3,
+      }),
+    ).code).toBe('INVALID_BACKUP');
   });
 
   it('rejects non-object roots and wrong/missing format values', () => {
@@ -377,32 +447,55 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     }
   });
 
-  it('enforces schemaVersion type and matching running schema version', () => {
+  it('enforces schemaVersion types and supports 2 and 3 for running schema 3', () => {
     for (const value of [undefined, null, {}, [], true]) {
-      expectInvalid(minimalDocument((doc) => {
-        if (value === undefined) {
-          delete doc.schemaVersion;
-        } else {
-          doc.schemaVersion = value;
-        }
-      }));
+      expectInvalid(
+        minimalDocument((doc) => {
+          if (value === undefined) {
+            delete doc.schemaVersion;
+          } else {
+            doc.schemaVersion = value;
+          }
+        }),
+        { options: { schemaVersion: 3 } },
+      );
     }
-    for (const value of [1, 3, '2', 2.5]) {
+    for (const value of [1, 4, '2', 2.5, Number.NaN]) {
       expectInvalid(
         minimalDocument((doc) => {
           doc.schemaVersion = value;
         }),
-        { code: 'UNSUPPORTED_BACKUP_VERSION' },
+        { code: 'UNSUPPORTED_BACKUP_VERSION', options: { schemaVersion: 3 } },
       );
     }
     for (const badOption of ['2', 2.5, Number.NaN]) {
       expectInvalid(minimalDocument(), { options: { schemaVersion: badOption } });
     }
-    const schema3 = minimalDocument((doc) => {
-      doc.schemaVersion = 3;
+
+    // Default expected schema version is 3: legacy 2 is accepted with defaults.
+    const legacy = minimalDocument();
+    const defaultLegacy = validateBackupDocument(legacy);
+    expect(defaultLegacy.schemaVersion).toBe(2);
+    expect(defaultLegacy.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: '2026-05-15T10:00:00.000Z',
     });
+    expect(defaultLegacy.data.calorieRecommendations).toEqual([]);
+    expect(validateBackupDocument(legacy, { schemaVersion: 2 }).schemaVersion).toBe(2);
+
+    // Current schema 3 is accepted when expected is 3/default, but rejected by a legacy caller expecting 2.
+    const schema3 = minimalSchema3Document();
+    expect(validateBackupDocument(schema3).schemaVersion).toBe(3);
     expect(validateBackupDocument(schema3, { schemaVersion: 3 }).schemaVersion).toBe(3);
     expectInvalid(schema3, { options: { schemaVersion: 2 }, code: 'UNSUPPORTED_BACKUP_VERSION' });
+
+    // Raw schema 3 requires the new fields when the running schema is 3.
+    expectInvalid(minimalSchema3Document((doc) => delete doc.data.appSettings), {
+      options: { schemaVersion: 3 },
+    });
+    expectInvalid(minimalSchema3Document((doc) => delete doc.data.calorieRecommendations), {
+      options: { schemaVersion: 3 },
+    });
   });
 
   it('rejects malformed or missing exportedAt and data', () => {
@@ -1004,6 +1097,229 @@ describe('backup-document entity (FR-4, NFR-1, NFR-2)', () => {
     expect(JSON.stringify(prepared)).not.toContain('evil-token');
     expect(JSON.stringify(prepared)).not.toContain('ignored');
     expect(prepared.data.inferenceConfig).not.toHaveProperty('apiToken');
+  });
+
+  it('schema v3 normalizes and freezes appSettings and calorieRecommendations, ignoring unknown or token fields', () => {
+    const document = schema3Document((doc) => {
+      doc.data.appSettings.updatedAt = '2026-05-15T11:55:00+02:00';
+      doc.data.appSettings.apiToken = 'evil-app-token';
+      doc.data.appSettings.extra = 'ignored-app';
+      doc.data.calorieRecommendations[0].createdAt = '2026-05-15T11:50:00+02:00';
+      doc.data.calorieRecommendations[0].updatedAt = '2026-05-15T11:51:00+02:00';
+      doc.data.calorieRecommendations[0].apiToken = 'evil-rec-token';
+      doc.data.calorieRecommendations[0].extra = 'ignored-rec';
+    });
+    const result = validateBackupDocument(document, { schemaVersion: 3 });
+    expect(result.schemaVersion).toBe(3);
+    expect(result.data.appSettings).toEqual({
+      calorieRecommendationEnabled: true,
+      updatedAt: '2026-05-15T09:55:00.000Z',
+    });
+    expect(Object.keys(result.data.appSettings).sort()).toEqual([
+      'calorieRecommendationEnabled',
+      'updatedAt',
+    ]);
+    expect(result.data.calorieRecommendations).toEqual([
+      {
+        dayId: 2,
+        mealDescription: 'Haferflocken',
+        mealKcal: 350,
+        recommendationText: 'Nächstes Mal eine kleinere Portion wählen und 70 kcal sparen.',
+        createdAt: '2026-05-15T09:50:00.000Z',
+        updatedAt: '2026-05-15T09:51:00.000Z',
+      },
+    ]);
+    expect(Object.keys(result.data.calorieRecommendations[0]).sort()).toEqual([
+      'createdAt',
+      'dayId',
+      'mealDescription',
+      'mealKcal',
+      'recommendationText',
+      'updatedAt',
+    ]);
+    expect(JSON.stringify(result)).not.toContain('evil-');
+    expect(JSON.stringify(result)).not.toContain('ignored-');
+    expect(Object.isFrozen(result.data.calorieRecommendations[0])).toBe(true);
+  });
+
+  it('schema v3 accepts boundary values for recommendations', () => {
+    const document = schema3Document((doc) => {
+      doc.data.appSettings.calorieRecommendationEnabled = false;
+      doc.data.calorieRecommendations = [
+        {
+          dayId: 1,
+          mealDescription: 'x'.repeat(200),
+          mealKcal: 0,
+          recommendationText: 'y'.repeat(500),
+          createdAt: '2026-05-15T09:50:00.000Z',
+          updatedAt: '2026-05-15T09:50:00.000Z',
+        },
+        {
+          dayId: 2,
+          mealDescription: 'y',
+          mealKcal: 20000,
+          recommendationText: 'z',
+          createdAt: '2026-05-15T09:50:00.000Z',
+          updatedAt: '2026-05-15T09:50:00.000Z',
+        },
+      ];
+    });
+    const result = validateBackupDocument(document, { schemaVersion: 3 });
+    expect(result.data.appSettings.calorieRecommendationEnabled).toBe(false);
+    expect(result.data.calorieRecommendations).toHaveLength(2);
+    expect(result.data.calorieRecommendations[0].mealDescription).toHaveLength(200);
+    expect(result.data.calorieRecommendations[0].mealKcal).toBe(0);
+    expect(result.data.calorieRecommendations[0].recommendationText).toHaveLength(500);
+    expect(result.data.calorieRecommendations[1].mealKcal).toBe(20000);
+  });
+
+  it('schema v3 rejects malformed appSettings and calorieRecommendations without mutating input', () => {
+    const invalidAppSettings = [
+      undefined,
+      null,
+      [],
+      'settings',
+      42,
+      { updatedAt: '2026-05-15T09:55:00.000Z' },
+      { calorieRecommendationEnabled: 'true', updatedAt: '2026-05-15T09:55:00.000Z' },
+      { calorieRecommendationEnabled: 1, updatedAt: '2026-05-15T09:55:00.000Z' },
+      { calorieRecommendationEnabled: null, updatedAt: '2026-05-15T09:55:00.000Z' },
+      { calorieRecommendationEnabled: true },
+      { calorieRecommendationEnabled: true, updatedAt: 'not-a-date' },
+      { calorieRecommendationEnabled: true, updatedAt: 123 },
+    ];
+    for (const value of invalidAppSettings) {
+      expectInvalid(
+        schema3Document((doc) => {
+          if (value === undefined) {
+            delete doc.data.appSettings;
+          } else {
+            doc.data.appSettings = value;
+          }
+        }),
+        { options: { schemaVersion: 3 } },
+      );
+    }
+
+    for (const value of [undefined, null, {}, 'recs', 5]) {
+      expectInvalid(
+        schema3Document((doc) => {
+          if (value === undefined) {
+            delete doc.data.calorieRecommendations;
+          } else {
+            doc.data.calorieRecommendations = value;
+          }
+        }),
+        { options: { schemaVersion: 3 } },
+      );
+    }
+
+    const invalidOverrides = [
+      (rec) => {
+        rec.dayId = 0;
+      },
+      (rec) => {
+        rec.dayId = -1;
+      },
+      (rec) => {
+        rec.dayId = 1.5;
+      },
+      (rec) => {
+        rec.dayId = '2';
+      },
+      (rec) => {
+        rec.dayId = 999;
+      },
+      (rec) => {
+        rec.mealDescription = '';
+      },
+      (rec) => {
+        rec.mealDescription = '   ';
+      },
+      (rec) => {
+        rec.mealDescription = 'x'.repeat(201);
+      },
+      (rec) => {
+        rec.mealDescription = 42;
+      },
+      (rec) => {
+        rec.mealKcal = -1;
+      },
+      (rec) => {
+        rec.mealKcal = 20001;
+      },
+      (rec) => {
+        rec.mealKcal = 10.5;
+      },
+      (rec) => {
+        rec.mealKcal = '350';
+      },
+      (rec) => {
+        rec.recommendationText = '';
+      },
+      (rec) => {
+        rec.recommendationText = '   ';
+      },
+      (rec) => {
+        rec.recommendationText = 'x'.repeat(501);
+      },
+      (rec) => {
+        rec.recommendationText = 42;
+      },
+      (rec) => {
+        rec.createdAt = 'not-a-date';
+      },
+      (rec) => {
+        rec.updatedAt = 'not-a-date';
+      },
+      (rec) => {
+        delete rec.createdAt;
+      },
+      (rec) => {
+        delete rec.updatedAt;
+      },
+    ];
+    for (const mutateRec of invalidOverrides) {
+      const before = schema3Document();
+      const snapshot = structuredClone(before);
+      expectInvalid(
+        schema3Document((doc) => mutateRec(doc.data.calorieRecommendations[0])),
+        { options: { schemaVersion: 3 } },
+      );
+      expect(before).toEqual(snapshot);
+    }
+
+    // Non-object entries and duplicate dayIds are rejected.
+    for (const rec of [null, [], 'rec', 5]) {
+      expectInvalid(
+        schema3Document((doc) => {
+          doc.data.calorieRecommendations = [rec];
+        }),
+        { options: { schemaVersion: 3 } },
+      );
+    }
+    expectInvalid(
+      schema3Document((doc) => {
+        doc.data.calorieRecommendations.push({ ...doc.data.calorieRecommendations[0] });
+      }),
+      { options: { schemaVersion: 3 } },
+    );
+  });
+
+  it('schema v2 ignores absent or malformed new fields and applies Off/[] defaults', () => {
+    const document = minimalDocument((doc) => {
+      doc.data.appSettings = 'malformed-new-field';
+      doc.data.calorieRecommendations = [{ dayId: 999, broken: true }];
+    });
+    for (const options of [undefined, { schemaVersion: 3 }, { schemaVersion: 2 }]) {
+      const result = validateBackupDocument(document, options);
+      expect(result.schemaVersion).toBe(2);
+      expect(result.data.appSettings).toEqual({
+        calorieRecommendationEnabled: false,
+        updatedAt: '2026-05-15T10:00:00.000Z',
+      });
+      expect(result.data.calorieRecommendations).toEqual([]);
+    }
   });
 
   it('returns strictly normalized numeric and null fields', () => {

@@ -12,6 +12,9 @@ import { createChatConversation } from '../../chat-nutrition/control/chat-conver
 import { mountChatView } from '../../chat-nutrition/boundary/chat-view.js';
 import { createBackupManagement } from '../../data-backup/control/backup-management.js';
 import { mountDataBackupSection } from '../../data-backup/boundary/backup-section.js';
+import { createCalorieRecommendation } from '../../calorie-recommendation/control/calorie-recommendation.js';
+import { mountCalorieRecommendationSettings } from '../../calorie-recommendation/boundary/recommendation-settings-section.js';
+import { mountCalorieRecommendationView } from '../../calorie-recommendation/boundary/recommendation-view.js';
 import { registerServiceWorker, setupOnlineIndicator } from './pwa-registration.js';
 import { mountAppCacheSection } from './app-cache.js';
 
@@ -57,6 +60,12 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
   const dayLog = createDayLog({ db, profileManagement });
   const inferenceClient = createInferenceClient();
   const chatConversation = createChatConversation({
+    db,
+    dailyLog: dayLog,
+    providerConfiguration,
+    inferenceClient,
+  });
+  const calorieRecommendation = createCalorieRecommendation({
     db,
     dailyLog: dayLog,
     providerConfiguration,
@@ -154,6 +163,10 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
     });
   }
 
+  function mountRecommendation(host) {
+    return mountCalorieRecommendationView(host, { calorieRecommendation });
+  }
+
   function switchRoute(route, { force = false } = {}) {
     const target = ROUTES[route] ? route : 'today';
     if (!force && target === activeRoute && activeController) {
@@ -169,6 +182,7 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
       controller = mountTodayView(main, {
         dayLog,
         mountChat,
+        mountRecommendation,
         onProfileRequired: async (formHost) =>
           mountProfileView(formHost, {
             mode: 'setup',
@@ -195,9 +209,15 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
       const settingsView = document.createElement('div');
       settingsView.className = 'settings-view';
       const settingsFormHost = document.createElement('div');
+      const recommendationHost = document.createElement('div');
       const appCacheHost = document.createElement('div');
       const dataHost = document.createElement('div');
-      settingsView.append(settingsFormHost, appCacheHost, dataHost);
+      settingsView.append(
+        settingsFormHost,
+        recommendationHost,
+        appCacheHost,
+        dataHost,
+      );
       main.append(settingsView);
 
       const settingsFormController = mountInferenceSettingsForm(settingsFormHost, {
@@ -206,17 +226,23 @@ export async function startApp({ root = document.getElementById('app') } = {}) {
           document.dispatchEvent(new CustomEvent('smarter-eat:config-changed'));
         },
       });
+      const recommendationController = mountCalorieRecommendationSettings(
+        recommendationHost,
+        { calorieRecommendation },
+      );
       const appCacheController = mountAppCacheSection(appCacheHost);
       const dataController = mountDataBackupSection(dataHost, { dataBackup });
       controller = {
         element: settingsView,
         ready: Promise.all([
           settingsFormController.ready,
+          recommendationController.ready,
           appCacheController.ready,
           dataController.ready,
         ]),
         destroy() {
           settingsFormController.destroy();
+          recommendationController.destroy();
           appCacheController.destroy();
           dataController.destroy();
           main.replaceChildren();

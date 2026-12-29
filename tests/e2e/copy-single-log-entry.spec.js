@@ -799,7 +799,7 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
       'App ist offline verfügbar.',
     );
     const storedBefore = await getStoredCacheUrls(page);
-    expect(storedBefore.names).toContain('smarter-eat-shell-v7');
+    expect(storedBefore.names).toContain('smarter-eat-shell-v8');
 
     await setOffline(context, page, true);
     await expect(page.getByTestId('network-status')).toHaveText('Offline');
@@ -1013,11 +1013,11 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     expect(overflowAfter.overflow).toBeLessThanOrEqual(0);
   });
 
-  test('FR-4/NFR-1/NFR-2/NFR-4/NFR-6: cache v7, complete precache, schema v2, README docs, contract removal and static parameterized SQL', async () => {
+  test('FR-4/NFR-1/NFR-2/NFR-4/NFR-6: cache v8, complete precache, schema v3, README docs, contract removal and static parameterized SQL', async () => {
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v7';");
+    expect(sw).toContain("const CACHE_VERSION = 'v8';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
-    expect(serviceWorkerCacheName()).toBe('smarter-eat-shell-v7');
+    expect(serviceWorkerCacheName()).toBe('smarter-eat-shell-v8');
 
     const precacheUrls = parsePrecacheUrls();
     const precachePaths = precacheUrls
@@ -1034,18 +1034,19 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     expect(precachePaths).toEqual(runtimePaths);
 
     const migrations = readRepoText('src/smarter-eat/local-store/boundary/migrations.js');
-    expect(migrations).toContain('export const SCHEMA_VERSION = 2;');
+    expect(migrations).toContain('export const SCHEMA_VERSION = 3;');
     expect(
       [...migrations.matchAll(/version:\s*(\d+)/g)].map((match) => Number(match[1])),
-    ).toEqual([1, 2]);
+    ).toEqual([1, 2, 3]);
 
     const readme = readRepoText('README.md');
     expect(readme).toContain('Nach heute übernehmen');
     expect(readme).toContain("source = 'manual'");
     expect(readme).toMatch(/hängt/);
     expect(readme).toMatch(/Duplikate/);
-    expect(readme).toContain("'v7'");
-    expect(readme).toContain('smarter-eat-shell-v7');
+    expect(readme).toContain("'v8'");
+    expect(readme).toContain('smarter-eat-shell-v8');
+    expect(readme).toContain('schemaVersion: 3');
     expect(readme).not.toContain('Einträge in heute übernehmen');
 
     const dayLog = readRepoText('src/smarter-eat/daily-log/control/day-log.js');

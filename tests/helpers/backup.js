@@ -6,7 +6,7 @@ export function createValidBackup(mutate = () => {}) {
   const backup = {
     format: 'smarter-eat-backup',
     formatVersion: 1,
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: '2026-05-15T10:00:00.000Z',
     data: {
       profile: {
@@ -158,10 +158,24 @@ export function createValidBackup(mutate = () => {}) {
         model: 'backup-model',
         updatedAt: '2026-05-15T08:15:00.000Z',
       },
+      appSettings: {
+        calorieRecommendationEnabled: false,
+        updatedAt: '2026-05-15T09:55:00.000Z',
+      },
+      calorieRecommendations: [],
     },
   };
   mutate(backup);
   return backup;
+}
+
+export function createLegacySchema2Backup(mutate = () => {}) {
+  return createValidBackup((backup) => {
+    backup.schemaVersion = 2;
+    delete backup.data.appSettings;
+    delete backup.data.calorieRecommendations;
+    mutate(backup);
+  });
 }
 
 export function createProfilelessBackup(mutate = () => {}) {
@@ -174,6 +188,7 @@ export function createProfilelessBackup(mutate = () => {}) {
     backup.data.chatTurns = [];
     backup.data.foodProposals = [];
     backup.data.proposalItems = [];
+    backup.data.calorieRecommendations = [];
     mutate(backup);
   });
 }

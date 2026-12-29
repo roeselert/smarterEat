@@ -5,6 +5,7 @@ import {
   TODAY_GERMAN,
   addManualTodayEntry,
   configureAi,
+  installAiStub,
   installDiagnostics,
   navigate,
   setClockDate,
@@ -268,9 +269,16 @@ test.describe('Today view presentation and entry management', () => {
     );
   });
 
-  test('high-calorie meal shows a concrete calorie-reduction suggestion and hides it after deletion', async ({
+  test('FR-1/FR-2/FR-6: high-calorie meal shows no suggestion by default (switch Off), and after enabling shows LLM text until deletion', async ({
     page,
   }) => {
+    const stub = await installAiStub(page);
+    stub.respondContent(
+      JSON.stringify({
+        recommendation:
+          'Nächstes Mal bei Pizza Salami die Portion halbieren und so 500 kcal sparen.',
+      }),
+    );
     await startAppWithProfile(page, PROFILE_MALE);
     await addManualTodayEntry(page, {
       kind: 'food',
@@ -284,24 +292,34 @@ test.describe('Today view presentation and entry management', () => {
       description: 'Pizza Salami',
       kcal: 1000,
     });
+    // Switch defaults to Off: no recommendation, no LLM request, no fallback text.
+    await expect(page.getByTestId('calorie-suggestion')).toHaveCount(0);
+    await expect(page.getByText('Tipp für das nächste Mal')).toHaveCount(0);
+    expect(stub.requests).toHaveLength(0);
+
+    await configureAi(page);
+    const switchInput = page.getByTestId('recommendation-enabled-switch');
+    await switchInput.click();
+    await expect(switchInput).toBeChecked();
+    await expect(page.getByTestId('recommendation-settings-status')).toHaveText(
+      'Empfehlung ist aktiviert.',
+    );
+    await navigate(page, 'today');
+
     const suggestion = page.getByTestId('calorie-suggestion');
     await expect(suggestion).toBeVisible();
     await expect(suggestion).toContainText('Tipp für das nächste Mal');
-    await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
-      'Pizza Salami',
+    await expect(page.getByTestId('calorie-suggestion-text')).toHaveText(
+      'Nächstes Mal bei Pizza Salami die Portion halbieren und so 500 kcal sparen.',
     );
-    await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
-      '200 kcal',
-    );
-    await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
-      'kleinere Portion',
-    );
+    expect(stub.requests).toHaveLength(1);
 
     await page.reload();
     await expect(page.getByTestId('calorie-suggestion')).toBeVisible();
     await expect(page.getByTestId('calorie-suggestion-text')).toContainText(
       'Pizza Salami',
     );
+    expect(stub.requests).toHaveLength(1);
 
     await page
       .getByTestId('food-list')

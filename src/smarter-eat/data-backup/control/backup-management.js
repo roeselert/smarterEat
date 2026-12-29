@@ -32,6 +32,12 @@ const SELECT_PROPOSAL_ITEMS =
 const SELECT_INFERENCE_CONFIG =
   'SELECT base_url, model, updated_at FROM inference_config WHERE id = 1';
 
+const SELECT_APP_SETTINGS =
+  'SELECT calorie_recommendation_enabled, updated_at FROM app_settings WHERE id = 1';
+
+const SELECT_CALORIE_RECOMMENDATIONS =
+  'SELECT day_id, meal_description, meal_kcal, recommendation_text, created_at, updated_at FROM calorie_recommendation ORDER BY day_id ASC';
+
 const SELECT_CURRENT_API_TOKEN = 'SELECT api_token FROM inference_config WHERE id = 1';
 
 const DELETE_EXISTING_DATA = Object.freeze([
@@ -41,8 +47,10 @@ const DELETE_EXISTING_DATA = Object.freeze([
   'DELETE FROM chat_message',
   'DELETE FROM food_entry',
   'DELETE FROM movement_entry',
+  'DELETE FROM calorie_recommendation',
   'DELETE FROM day',
   'DELETE FROM profile',
+  'DELETE FROM app_settings',
 ]);
 
 const INSERT_PROFILE =
@@ -74,6 +82,12 @@ const UPDATE_INFERENCE_CONFIG =
 
 const INSERT_INFERENCE_CONFIG =
   'INSERT INTO inference_config (id, base_url, api_token, model, updated_at) VALUES (1, $1, $2, $3, $4)';
+
+const INSERT_APP_SETTINGS =
+  'INSERT INTO app_settings (id, calorie_recommendation_enabled, updated_at) VALUES (1, $1, $2)';
+
+const INSERT_CALORIE_RECOMMENDATION =
+  'INSERT INTO calorie_recommendation (day_id, meal_description, meal_kcal, recommendation_text, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)';
 
 const RESET_SEQUENCES = Object.freeze([
   "SELECT setval(pg_get_serial_sequence('day', 'id'), COALESCE((SELECT MAX(id) FROM day), 0) + 1, false)",
@@ -218,6 +232,30 @@ function mapInferenceConfigRow(row) {
   };
 }
 
+function mapAppSettingsRow(row, fallbackUpdatedAt) {
+  if (!row) {
+    return {
+      calorieRecommendationEnabled: false,
+      updatedAt: fallbackUpdatedAt,
+    };
+  }
+  return {
+    calorieRecommendationEnabled: Boolean(row.calorie_recommendation_enabled),
+    updatedAt: toIsoTimestamp(row.updated_at),
+  };
+}
+
+function mapCalorieRecommendationRow(row) {
+  return {
+    dayId: Number(row.day_id),
+    mealDescription: row.meal_description,
+    mealKcal: Number(row.meal_kcal),
+    recommendationText: row.recommendation_text,
+    createdAt: toIsoTimestamp(row.created_at),
+    updatedAt: toIsoTimestamp(row.updated_at),
+  };
+}
+
 export function createBackupManagement({ db, now = () => new Date(), schemaVersion = SCHEMA_VERSION } = {}) {
   if (!db) {
     throw new TypeError('db ist erforderlich');
@@ -225,6 +263,8 @@ export function createBackupManagement({ db, now = () => new Date(), schemaVersi
 
   async function exportData() {
     try {
+      const exportedAt = now();
+      const exportedAtIso = toIsoTimestamp(exportedAt);
       const data = await db.transaction(async (tx) => {
         const profileRow = await tx.one(SELECT_PROFILE, []);
         const dayRows = await tx.many(SELECT_DAYS, []);
@@ -235,6 +275,11 @@ export function createBackupManagement({ db, now = () => new Date(), schemaVersi
         const foodProposalRows = await tx.many(SELECT_FOOD_PROPOSALS, []);
         const proposalItemRows = await tx.many(SELECT_PROPOSAL_ITEMS, []);
         const inferenceConfigRow = await tx.one(SELECT_INFERENCE_CONFIG, []);
+        const appSettingsRow = await tx.one(SELECT_APP_SETTINGS, []);
+        const calorieRecommendationRows = await tx.many(
+          SELECT_CALORIE_RECOMMENDATIONS,
+          [],
+        );
 
         return {
           profile: mapProfileRow(profileRow),
@@ -246,12 +291,16 @@ export function createBackupManagement({ db, now = () => new Date(), schemaVersi
           foodProposals: foodProposalRows.map(mapFoodProposalRow),
           proposalItems: proposalItemRows.map(mapProposalItemRow),
           inferenceConfig: mapInferenceConfigRow(inferenceConfigRow),
+          appSettings: mapAppSettingsRow(appSettingsRow, exportedAtIso),
+          calorieRecommendations: calorieRecommendationRows.map(
+            mapCalorieRecommendationRow,
+          ),
         };
       });
 
       return buildBackupEnvelope({
         data,
-        exportedAt: now(),
+        exportedAt,
         schemaVersion,
       });
     } catch {
@@ -290,6 +339,11 @@ export function createBackupManagement({ db, now = () => new Date(), schemaVersi
 
         const { data } = envelope;
 
+        await tx.query(INSERT_APP_SETTINGS, [
+          data.appSettings.calorieRecommendationEnabled,
+          data.appSettings.updatedAt,
+        ]);
+
         if (data.profile !== null) {
           await tx.query(INSERT_PROFILE, [
             data.profile.sex,
@@ -314,6 +368,17 @@ export function createBackupManagement({ db, now = () => new Date(), schemaVersi
             day.goalOffsetKcal,
             day.createdAt,
             day.updatedAt,
+          ]);
+        }
+
+        for (const recommendation of data.calorieRecommendations) {
+          await tx.query(INSERT_CALORIE_RECOMMENDATION, [
+            recommendation.dayId,
+            recommendation.mealDescription,
+            recommendation.mealKcal,
+            recommendation.recommendationText,
+            recommendation.createdAt,
+            recommendation.updatedAt,
           ]);
         }
 

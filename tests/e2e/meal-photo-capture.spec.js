@@ -725,7 +725,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(await page.getByTestId('chat-photo-image').getAttribute('src')).toBeNull();
 
     const backup = await exportBackupFromSettings(page);
-    expect(backup.json.schemaVersion).toBe(2);
+    expect(backup.json.schemaVersion).toBe(3);
     expect(backup.json.data.chatMessages.map((message) => message.content)).toEqual([
       'Mein Mittagessen',
       PROPOSAL.message,
@@ -1393,7 +1393,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(diagnostics.pageErrors).toEqual([]);
   });
 
-  test('FR-4/NFR-2/NFR-4: photo backup contains only text, import restores text without image, schema remains v2', async ({
+  test('FR-4/NFR-2/NFR-4: photo backup contains only text, import restores text without image, schema remains v3', async ({
     page,
   }) => {
     const diagnostics = await installDiagnostics(page);
@@ -1414,7 +1414,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     const backup = await exportBackupFromSettings(page);
     expect(backup.json.format).toBe('smarter-eat-backup');
     expect(backup.json.formatVersion).toBe(1);
-    expect(backup.json.schemaVersion).toBe(2);
+    expect(backup.json.schemaVersion).toBe(3);
     expect(backup.json.data.chatMessages.map((message) => message.content)).toEqual([
       'Foto',
       PROPOSAL.message,
@@ -1444,7 +1444,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(page.getByTestId('movement-list')).toContainText('30 Minuten Joggen');
 
     const migrations = readRepoText('src/smarter-eat/local-store/boundary/migrations.js');
-    expect(migrations).toContain('export const SCHEMA_VERSION = 2;');
+    expect(migrations).toContain('export const SCHEMA_VERSION = 3;');
     expect(migrations).not.toMatch(/photo|image|dataUrl|base64/i);
     const backupEntity = readRepoText(
       'src/smarter-eat/data-backup/entity/backup-document.js',
@@ -1487,11 +1487,13 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
         await db.close();
       }
     });
-    expect(schema.versions).toEqual([1, 2]);
+    expect(schema.versions).toEqual([1, 2, 3]);
     expect(schema.columns.filter((column) => /photo|image|base64|data_url/i.test(column))).toEqual(
       [],
     );
     expect(schema.tables).toEqual([
+      'app_settings',
+      'calorie_recommendation',
       'chat_message',
       'chat_turn',
       'day',
@@ -1697,13 +1699,13 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(await getCspViolations(page)).toEqual([]);
   });
 
-  test('FR-5/NFR-4/NFR-6: PWA v7 precaches photo modules, offline reload works and README/package docs are updated', async ({
+  test('FR-5/NFR-4/NFR-6: PWA v8 precaches photo modules, offline reload works and README/package docs are updated', async ({
     page,
     context,
   }) => {
     const diagnostics = await installDiagnostics(page);
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v7';");
+    expect(sw).toContain("const CACHE_VERSION = 'v8';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     expect(sw).toContain(
       "'./src/smarter-eat/chat-nutrition/entity/meal-photo.js'",
@@ -1731,8 +1733,8 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
 
     const readme = readRepoText('README.md');
     for (const expectedText of [
-      "'v7'",
-      'smarter-eat-shell-v7',
+      "'v8'",
+      'smarter-eat-shell-v8',
       'Foto hinzufügen',
       'accept="image/*"',
       'capture="environment"',
@@ -1762,7 +1764,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await startAppWithProfile(page);
     await waitForServiceWorker(page);
     const cacheName = serviceWorkerCacheName();
-    expect(cacheName).toBe('smarter-eat-shell-v7');
+    expect(cacheName).toBe('smarter-eat-shell-v8');
     const stored = await getStoredCacheUrls(page);
     expect(stored.names).toContain(cacheName);
     expect(

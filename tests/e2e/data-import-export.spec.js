@@ -221,7 +221,7 @@ test.describe('Daten exportieren und importieren', () => {
     expect(result.filename).toBe('smarter-eat-backup-2026-05-15.json');
     expect(result.json.format).toBe('smarter-eat-backup');
     expect(result.json.formatVersion).toBe(1);
-    expect(result.json.schemaVersion).toBe(2);
+    expect(result.json.schemaVersion).toBe(3);
     expectIsoTimestamp(result.json.exportedAt);
     expect(result.json.exportedAt.startsWith('2026-05-15')).toBe(true);
     expect(result.json.data.profile).toBeNull();
@@ -241,6 +241,12 @@ test.describe('Daten exportieren und importieren', () => {
     );
     expect(result.json.data.inferenceConfig.model).toBe('');
     expectIsoTimestamp(result.json.data.inferenceConfig.updatedAt);
+    expect(result.json.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: expect.any(String),
+    });
+    expectIsoTimestamp(result.json.data.appSettings.updatedAt);
+    expect(result.json.data.calorieRecommendations).toEqual([]);
     expect(result.text).not.toContain('api_token');
     expect(result.text).not.toContain('apiToken');
     expect(result.text).not.toContain('schema_migration');
@@ -370,9 +376,11 @@ test.describe('Daten exportieren und importieren', () => {
     ]);
     expect(envelope.format).toBe('smarter-eat-backup');
     expect(envelope.formatVersion).toBe(1);
-    expect(envelope.schemaVersion).toBe(2);
+    expect(envelope.schemaVersion).toBe(3);
     expectIsoTimestamp(envelope.exportedAt);
     expect(Object.keys(envelope.data).sort()).toEqual([
+      'appSettings',
+      'calorieRecommendations',
       'chatMessages',
       'chatTurns',
       'days',
@@ -383,6 +391,12 @@ test.describe('Daten exportieren und importieren', () => {
       'profile',
       'proposalItems',
     ]);
+    expect(envelope.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: expect.any(String),
+    });
+    expectIsoTimestamp(envelope.data.appSettings.updatedAt);
+    expect(envelope.data.calorieRecommendations).toEqual([]);
 
     const { data } = envelope;
     expect(data.profile).toMatchObject({
@@ -1009,8 +1023,42 @@ test.describe('Daten exportieren und importieren', () => {
         message: ERROR_MESSAGES.UNSUPPORTED,
       },
       {
-        file: { name: 'schema-v3.json', content: mutatedBackup((b) => { b.schemaVersion = 3; }) },
+        file: { name: 'schema-v4.json', content: mutatedBackup((b) => { b.schemaVersion = 4; }) },
         message: ERROR_MESSAGES.UNSUPPORTED,
+      },
+      {
+        file: {
+          name: 'schema-v3-missing-settings.json',
+          content: mutatedBackup((b) => { delete b.data.appSettings; }),
+        },
+        message: ERROR_MESSAGES.INVALID,
+      },
+      {
+        file: {
+          name: 'schema-v3-bad-setting.json',
+          content: mutatedBackup((b) => {
+            b.data.appSettings.calorieRecommendationEnabled = 'true';
+          }),
+        },
+        message: ERROR_MESSAGES.INVALID,
+      },
+      {
+        file: {
+          name: 'schema-v3-unknown-day-recommendation.json',
+          content: mutatedBackup((b) => {
+            b.data.calorieRecommendations = [
+              {
+                dayId: 999,
+                mealDescription: 'Unbekannt',
+                mealKcal: 500,
+                recommendationText: 'Empfehlung',
+                createdAt: '2026-05-15T09:00:00.000Z',
+                updatedAt: '2026-05-15T09:00:00.000Z',
+              },
+            ];
+          }),
+        },
+        message: ERROR_MESSAGES.INVALID,
       },
       {
         file: {
@@ -1242,7 +1290,7 @@ test.describe('Daten exportieren und importieren', () => {
     context,
   }) => {
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v7';");
+    expect(sw).toContain("const CACHE_VERSION = 'v8';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     for (const file of [
       'src/smarter-eat/data-backup/boundary/backup-section.js',

@@ -15,7 +15,7 @@ function baseBackup() {
   return {
     format: 'smarter-eat-backup',
     formatVersion: 1,
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: '2026-05-15T10:00:00.000Z',
     data: {
       profile: {
@@ -170,6 +170,20 @@ function baseBackup() {
         model: 'test-model',
         updatedAt: '2026-05-14T08:30:00.000Z',
       },
+      appSettings: {
+        calorieRecommendationEnabled: true,
+        updatedAt: '2026-05-15T09:55:00.000Z',
+      },
+      calorieRecommendations: [
+        {
+          dayId: 12,
+          mealDescription: 'Backup Mahlzeit',
+          mealKcal: 1000,
+          recommendationText: 'Nächstes Mal eine kleinere Portion wählen und 250 kcal sparen.',
+          createdAt: '2026-05-15T09:40:00.000Z',
+          updatedAt: '2026-05-15T09:45:00.000Z',
+        },
+      ],
     },
   };
 }
@@ -196,6 +210,11 @@ function minimalBackup() {
         model: '',
         updatedAt: '2026-05-14T08:30:00.000Z',
       },
+      appSettings: {
+        calorieRecommendationEnabled: false,
+        updatedAt: '2026-05-15T10:00:00.000Z',
+      },
+      calorieRecommendations: [],
     };
   });
 }
@@ -314,6 +333,32 @@ async function seedBackup(db, backup, { token = '' } = {}) {
         [item.id, item.proposalId, item.kind, item.description, item.kcal, item.position],
       );
     }
+    const settings = data.appSettings ?? {
+      calorieRecommendationEnabled: false,
+      updatedAt: backup.exportedAt,
+    };
+    await tx.query(
+      `INSERT INTO app_settings (id, calorie_recommendation_enabled, updated_at)
+       VALUES (1, $1, $2)
+       ON CONFLICT (id) DO UPDATE SET
+         calorie_recommendation_enabled = EXCLUDED.calorie_recommendation_enabled,
+         updated_at = EXCLUDED.updated_at`,
+      [settings.calorieRecommendationEnabled, settings.updatedAt],
+    );
+    await tx.query('DELETE FROM calorie_recommendation');
+    for (const recommendation of data.calorieRecommendations ?? []) {
+      await tx.query(
+        'INSERT INTO calorie_recommendation (day_id, meal_description, meal_kcal, recommendation_text, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)',
+        [
+          recommendation.dayId,
+          recommendation.mealDescription,
+          recommendation.mealKcal,
+          recommendation.recommendationText,
+          recommendation.createdAt,
+          recommendation.updatedAt,
+        ],
+      );
+    }
     await tx.query(
       'UPDATE inference_config SET base_url = $1, api_token = $2, model = $3, updated_at = $4 WHERE id = 1',
       [data.inferenceConfig.baseUrl, token, data.inferenceConfig.model, data.inferenceConfig.updatedAt],
@@ -351,6 +396,12 @@ async function readSnapshot(db) {
   );
   const migrationRows = await db.many(
     'SELECT version FROM schema_migration ORDER BY version ASC',
+  );
+  const appSettingsRow = await db.one(
+    'SELECT calorie_recommendation_enabled, updated_at FROM app_settings WHERE id = 1',
+  );
+  const calorieRecommendationRows = await db.many(
+    'SELECT day_id, meal_description, meal_kcal, recommendation_text, created_at, updated_at FROM calorie_recommendation ORDER BY day_id ASC',
   );
 
   return {
@@ -433,12 +484,35 @@ async function readSnapshot(db) {
       updatedAt: iso(configRow.updated_at),
       apiToken: configRow.api_token,
     },
+    appSettings: appSettingsRow
+      ? {
+          calorieRecommendationEnabled: Boolean(
+            appSettingsRow.calorie_recommendation_enabled,
+          ),
+          updatedAt: iso(appSettingsRow.updated_at),
+        }
+      : null,
+    calorieRecommendations: calorieRecommendationRows.map((row) => ({
+      dayId: Number(row.day_id),
+      mealDescription: row.meal_description,
+      mealKcal: Number(row.meal_kcal),
+      recommendationText: row.recommendation_text,
+      createdAt: iso(row.created_at),
+      updatedAt: iso(row.updated_at),
+    })),
     schemaMigrations: migrationRows.map((row) => Number(row.version)),
   };
 }
 
-function expectedSnapshot(backup, { token = '', schemaMigrations = [1, 2] } = {}) {
+function expectedSnapshot(backup, { token = '', schemaMigrations = [1, 2, 3] } = {}) {
   const { data } = backup;
+  const appSettings = data.appSettings ?? {
+    calorieRecommendationEnabled: false,
+    updatedAt: data.exportedAt ?? backup.exportedAt,
+  };
+  const calorieRecommendations = [...(data.calorieRecommendations ?? [])]
+    .sort((a, b) => a.dayId - b.dayId)
+    .map((row) => ({ ...row }));
   return {
     profile: data.profile ? { ...data.profile } : null,
     days: [...data.days].sort((a, b) => a.id - b.id).map((row) => ({ ...row })),
@@ -453,6 +527,8 @@ function expectedSnapshot(backup, { token = '', schemaMigrations = [1, 2] } = {}
       .sort((a, b) => a.proposalId - b.proposalId || a.position - b.position)
       .map((row) => ({ ...row })),
     inferenceConfig: { ...data.inferenceConfig, apiToken: token },
+    appSettings: { ...appSettings },
+    calorieRecommendations,
     schemaMigrations,
   };
 }
@@ -582,7 +658,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(envelope.exportedAt).toBe('2026-05-15T10:00:00.000Z');
     expect(envelope.format).toBe('smarter-eat-backup');
     expect(envelope.formatVersion).toBe(1);
-    expect(envelope.schemaVersion).toBe(2);
+    expect(envelope.schemaVersion).toBe(3);
     expect(Object.isFrozen(envelope)).toBe(true);
     expect(Object.isFrozen(envelope.data)).toBe(true);
     expect(envelope.data.profile.goalOffsetKcal).toBe(0);
@@ -592,6 +668,21 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(envelope.data.chatTurns[1].assistantMessageId).toBeNull();
     expect(envelope.data.foodProposals[0].resolvedAt).toBeNull();
     expect(envelope.data.proposalItems.map((item) => item.id)).toEqual([601, 602, 603]);
+    expect(envelope.data.appSettings).toEqual({
+      calorieRecommendationEnabled: true,
+      updatedAt: '2026-05-15T09:55:00.000Z',
+    });
+    expect(envelope.data.calorieRecommendations).toEqual([
+      {
+        dayId: 12,
+        mealDescription: 'Backup Mahlzeit',
+        mealKcal: 1000,
+        recommendationText:
+          'Nächstes Mal eine kleinere Portion wählen und 250 kcal sparen.',
+        createdAt: '2026-05-15T09:40:00.000Z',
+        updatedAt: '2026-05-15T09:45:00.000Z',
+      },
+    ]);
 
     const serialized = JSON.stringify(envelope);
     expect(serialized).not.toContain(token);
@@ -601,7 +692,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
 
     expect(captured[0]).toBe('BEGIN TRANSACTION');
     const selects = captured.slice(1);
-    expect(selects.length).toBeGreaterThanOrEqual(9);
+    expect(selects.length).toBeGreaterThanOrEqual(11);
     for (const sql of selects) {
       expect(sql.toUpperCase()).toContain('SELECT');
       expect(sql).not.toMatch(/api_token/i);
@@ -609,6 +700,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     }
     expect(selects.join('\n')).toMatch(/ORDER BY id ASC/);
     expect(selects.join('\n')).toMatch(/ORDER BY proposal_id ASC, position ASC/);
+    expect(selects.join('\n')).toMatch(/ORDER BY day_id ASC/);
   });
 
   it('exports an empty database with default inference config and no profile', async () => {
@@ -619,7 +711,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const envelope = await management.exportData();
     expect(envelope.format).toBe('smarter-eat-backup');
     expect(envelope.formatVersion).toBe(1);
-    expect(envelope.schemaVersion).toBe(2);
+    expect(envelope.schemaVersion).toBe(3);
     expect(envelope.exportedAt).toBe('2026-05-15T10:00:00.000Z');
     expect(envelope.data.profile).toBeNull();
     expect(envelope.data.days).toEqual([]);
@@ -633,7 +725,19 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(envelope.data.inferenceConfig.model).toBe('');
     expect(() => iso(envelope.data.inferenceConfig.updatedAt)).not.toThrow();
     expect(envelope.data.inferenceConfig).not.toHaveProperty('apiToken');
-    expect(() => validateBackupDocument(envelope, { schemaVersion: 2 })).not.toThrow();
+    expect(envelope.data.appSettings.calorieRecommendationEnabled).toBe(false);
+    expect(() => iso(envelope.data.appSettings.updatedAt)).not.toThrow();
+    expect(envelope.data.calorieRecommendations).toEqual([]);
+    expect(() => validateBackupDocument(envelope, { schemaVersion: 3 })).not.toThrow();
+    expect(() => validateBackupDocument(envelope)).not.toThrow();
+
+    // Missing app_settings row falls back to Off with the export timestamp.
+    await db.query('DELETE FROM app_settings WHERE id = 1');
+    const fallbackEnvelope = await management.exportData();
+    expect(fallbackEnvelope.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: '2026-05-15T10:00:00.000Z',
+    });
   });
 
   it('wraps export read/mapping failures as BACKUP_EXPORT_FAILED without leaking raw details', async () => {
@@ -698,7 +802,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       'UNSUPPORTED_BACKUP_VERSION',
     );
     const unsupportedSchema = customBackup((backup) => {
-      backup.schemaVersion = 3;
+      backup.schemaVersion = 4;
     });
     expect(captureErrorSync(readOnlySpy, JSON.stringify(unsupportedSchema)).code).toBe(
       'UNSUPPORTED_BACKUP_VERSION',
@@ -707,9 +811,15 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       backup.data.foodEntries[0].dayId = 999;
     });
     expect(captureErrorSync(readOnlySpy, JSON.stringify(invalid)).code).toBe('INVALID_BACKUP');
+    const invalidAppSettings = customBackup((backup) => {
+      backup.data.appSettings.calorieRecommendationEnabled = 'ja';
+    });
+    expect(captureErrorSync(readOnlySpy, JSON.stringify(invalidAppSettings)).code).toBe(
+      'INVALID_BACKUP',
+    );
 
     const before = await readSnapshot(db);
-    for (const bad of [unsupported, unsupportedSchema, invalid]) {
+    for (const bad of [unsupported, unsupportedSchema, invalid, invalidAppSettings]) {
       try {
         management.prepareImport(JSON.stringify(bad));
       } catch {
@@ -764,11 +874,21 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
         model: 'old-model',
         updatedAt: '2026-05-15T08:00:00.000Z',
       };
+      backup.data.calorieRecommendations = [
+        {
+          ...backup.data.calorieRecommendations[0],
+          dayId: 1,
+          recommendationText: 'Alte Empfehlung vor Import.',
+        },
+      ];
     });
     const token = 'token-A-stays';
     await seedBackup(db, backupA, { token });
-    const migrationsBefore = (await readSnapshot(db)).schemaMigrations;
-    expect(migrationsBefore).toEqual([1, 2]);
+    const seeded = await readSnapshot(db);
+    const migrationsBefore = seeded.schemaMigrations;
+    expect(migrationsBefore).toEqual([1, 2, 3]);
+    expect(seeded.appSettings.calorieRecommendationEnabled).toBe(true);
+    expect(seeded.calorieRecommendations).toHaveLength(1);
 
     const backupB = customBackup((backup) => {
       backup.data.profile.sex = 'female';
@@ -778,6 +898,11 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
         model: 'restored-model',
         updatedAt: '2026-05-15T09:45:00.000Z',
       };
+      backup.data.appSettings = {
+        calorieRecommendationEnabled: false,
+        updatedAt: '2026-05-15T09:58:00.000Z',
+      };
+      backup.data.calorieRecommendations = [];
     });
     const management = createBackupManagement({
       db,
@@ -788,15 +913,21 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
 
     const after = await readSnapshot(db);
     expect(after).toEqual(expectedSnapshot(backupB, { token }));
-    expect(after.schemaMigrations).toEqual([1, 2]);
+    expect(after.schemaMigrations).toEqual([1, 2, 3]);
     expect(after.inferenceConfig).toEqual({
       baseUrl: 'https://restored.example.test/v1',
       model: 'restored-model',
       updatedAt: '2026-05-15T09:45:00.000Z',
       apiToken: token,
     });
+    expect(after.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: '2026-05-15T09:58:00.000Z',
+    });
+    expect(after.calorieRecommendations).toEqual([]);
     expect(JSON.stringify(after)).not.toContain('Alter Eintrag A');
     expect(JSON.stringify(after)).not.toContain('old-model');
+    expect(JSON.stringify(after)).not.toContain('Backup Mahlzeit');
     expect(after.profile.goalOffsetKcal).toBe(0);
     expect(after.days[0].goalOffsetKcal).toBeNull();
     expect(after.chatTurns[1].userMessageId).toBeNull();
@@ -821,7 +952,23 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const prepared = management.prepareImport(JSON.stringify(backup));
     await management.importData(prepared);
 
-    expect(await readSnapshot(db)).toEqual(expectedSnapshot(backup, { token: '' }));
+    const freshSnapshot = await readSnapshot(db);
+    expect(freshSnapshot).toEqual(expectedSnapshot(backup, { token: '' }));
+    expect(freshSnapshot.appSettings).toEqual({
+      calorieRecommendationEnabled: true,
+      updatedAt: '2026-05-15T09:55:00.000Z',
+    });
+    expect(freshSnapshot.calorieRecommendations).toEqual([
+      {
+        dayId: 12,
+        mealDescription: 'Backup Mahlzeit',
+        mealKcal: 1000,
+        recommendationText:
+          'Nächstes Mal eine kleinere Portion wählen und 250 kcal sparen.',
+        createdAt: '2026-05-15T09:40:00.000Z',
+        updatedAt: '2026-05-15T09:45:00.000Z',
+      },
+    ]);
     const display = await providerConfiguration.getForDisplay();
     expect(display).toEqual({
       baseUrl: 'https://fresh.example.test/v1',
@@ -860,8 +1007,67 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(exported.data.foodProposals).toEqual([]);
     expect(exported.data.proposalItems).toEqual([]);
     expect(exported.data.inferenceConfig).toEqual(emptyBackup.data.inferenceConfig);
+    expect(exported.data.appSettings).toEqual(emptyBackup.data.appSettings);
+    expect(exported.data.calorieRecommendations).toEqual([]);
     expect(JSON.stringify(exported)).not.toContain(token);
     expect(JSON.stringify(exported)).not.toContain('schema_migration');
+  });
+
+  it('restores schema 3 appSettings and multiple calorieRecommendations atomically while preserving the token', async () => {
+    await seedBackup(db, baseBackup(), { token: 'token-old' });
+    const imported = customBackup((backup) => {
+      backup.data.appSettings = {
+        calorieRecommendationEnabled: true,
+        updatedAt: '2026-05-15T09:59:00.000Z',
+      };
+      backup.data.calorieRecommendations = [
+        {
+          dayId: 12,
+          mealDescription: 'Restored Mahlzeit 12',
+          mealKcal: 1200,
+          recommendationText: 'Restored Empfehlung 12.',
+          createdAt: '2026-05-15T09:51:00.000Z',
+          updatedAt: '2026-05-15T09:52:00.000Z',
+        },
+        {
+          dayId: 11,
+          mealDescription: 'Restored Mahlzeit 11',
+          mealKcal: 600,
+          recommendationText: 'Restored Empfehlung 11.',
+          createdAt: '2026-05-15T09:53:00.000Z',
+          updatedAt: '2026-05-15T09:54:00.000Z',
+        },
+      ];
+    });
+    const management = createBackupManagement({ db });
+    await management.importData(management.prepareImport(JSON.stringify(imported)));
+
+    const after = await readSnapshot(db);
+    expect(after.appSettings).toEqual(imported.data.appSettings);
+    expect(after.calorieRecommendations).toEqual([
+      {
+        dayId: 11,
+        mealDescription: 'Restored Mahlzeit 11',
+        mealKcal: 600,
+        recommendationText: 'Restored Empfehlung 11.',
+        createdAt: '2026-05-15T09:53:00.000Z',
+        updatedAt: '2026-05-15T09:54:00.000Z',
+      },
+      {
+        dayId: 12,
+        mealDescription: 'Restored Mahlzeit 12',
+        mealKcal: 1200,
+        recommendationText: 'Restored Empfehlung 12.',
+        createdAt: '2026-05-15T09:51:00.000Z',
+        updatedAt: '2026-05-15T09:52:00.000Z',
+      },
+    ]);
+    expect(after.inferenceConfig.apiToken).toBe('token-old');
+    // Export after import is ordered by day_id and consistent with the imported data.
+    const exported = await management.exportData();
+    expect(exported.schemaVersion).toBe(3);
+    expect(exported.data.appSettings).toEqual(imported.data.appSettings);
+    expect(exported.data.calorieRecommendations.map((row) => row.dayId)).toEqual([11, 12]);
   });
 
   it('preserves the currently stored token in all cases and ignores apiToken fields in backups', async () => {
@@ -879,6 +1085,8 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
           backup.apiToken = 'evil-root-token';
           backup.data.apiToken = 'evil-data-token';
           backup.data.inferenceConfig.apiToken = 'evil-config-token';
+          backup.data.appSettings.apiToken = 'evil-settings-token';
+          backup.data.calorieRecommendations[0].apiToken = 'evil-rec-token';
           backup.data.inferenceConfig.baseUrl = 'https://new-endpoint.example.test/v1';
           backup.data.inferenceConfig.model = 'new-model';
         });
@@ -923,6 +1131,8 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       document.data.proposalItems[1].position = 2;
       document.data.proposalItems[2].description = unicodePayload;
       document.data.inferenceConfig.model = '';
+      document.data.calorieRecommendations[0].mealDescription = htmlPayload;
+      document.data.calorieRecommendations[0].recommendationText = sqlPayload;
     });
 
     const management = createBackupManagement({
@@ -940,6 +1150,8 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(exported.data.chatMessages[0].content).toBe(htmlPayload);
     expect(exported.data.chatMessages[1].content).toBe(sqlPayload);
     expect(exported.data.proposalItems.map((item) => item.position)).toEqual([0, 2, 0]);
+    expect(exported.data.calorieRecommendations[0].mealDescription).toBe(htmlPayload);
+    expect(exported.data.calorieRecommendations[0].recommendationText).toBe(sqlPayload);
     const storedDescriptions = await db.many(
       'SELECT description FROM food_entry ORDER BY id ASC',
     );
@@ -947,6 +1159,12 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       htmlPayload,
       sqlPayload,
     ]);
+    const storedRecommendation = await db.one(
+      'SELECT meal_description, recommendation_text FROM calorie_recommendation WHERE day_id = $1',
+      [12],
+    );
+    expect(storedRecommendation.meal_description).toBe(htmlPayload);
+    expect(storedRecommendation.recommendation_text).toBe(sqlPayload);
   });
 
   it('resets all BIGSERIAL sequences after importing high explicit IDs', async () => {
@@ -1008,6 +1226,12 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
           id: 120,
           proposalId: 70,
           position: 0,
+        },
+      ];
+      document.data.calorieRecommendations = [
+        {
+          ...document.data.calorieRecommendations[0],
+          dayId: 50,
         },
       ];
       document.data.inferenceConfig = {
@@ -1087,6 +1311,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       document.data.chatTurns = [];
       document.data.foodProposals = [];
       document.data.proposalItems = [];
+      document.data.calorieRecommendations = [];
       document.data.inferenceConfig = {
         baseUrl: 'https://empty-seq.example.test/v1',
         model: 'empty-seq-model',
@@ -1158,6 +1383,9 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const prepared = management.prepareImport(JSON.stringify(backupB));
 
     const failures = [
+      (sql) => sql.includes('INSERT INTO app_settings'),
+      (sql) => sql.includes('INSERT INTO calorie_recommendation'),
+      (sql) => sql.includes('DELETE FROM app_settings'),
       (sql) => sql.includes('INSERT INTO food_entry'),
       (sql) => sql.includes('UPDATE inference_config'),
       (sql) => sql.includes('setval'),
@@ -1173,7 +1401,9 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
       expect(error.message).not.toContain(token);
       expect(await readSnapshot(db)).toEqual(before);
       expect(before.inferenceConfig.apiToken).toBe(token);
-      expect(before.schemaMigrations).toEqual([1, 2]);
+      expect(before.schemaMigrations).toEqual([1, 2, 3]);
+      expect(before.appSettings.calorieRecommendationEnabled).toBe(true);
+      expect(before.calorieRecommendations).toHaveLength(1);
     }
   });
 
@@ -1315,7 +1545,7 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     const afterFailure = await readSnapshot(db);
     expect(afterFailure).toEqual(expectedSnapshot(backupB, { token }));
     expect(afterFailure).not.toEqual(before);
-    expect(afterFailure.schemaMigrations).toEqual([1, 2]);
+    expect(afterFailure.schemaMigrations).toEqual([1, 2, 3]);
 
     // Retrying after the flush recovers re-runs the idempotent replace and succeeds.
     failFlush = false;
@@ -1357,31 +1587,105 @@ describe('backup-management control (FR-1, FR-2, FR-3, FR-4, NFR-1, NFR-2)', () 
     expect(after.inferenceConfig.apiToken).toBe(token);
   });
 
-  it('honors a custom schemaVersion option for export and import', async () => {
+  it('imports legacy schemaVersion 2 backups with Off/[] defaults while restoring v2 data and preserving the token', async () => {
+    const token = 'token-legacy-schema2';
+    await seedBackup(db, baseBackup(), { token });
+    const legacy = customBackup((backup) => {
+      backup.schemaVersion = 2;
+      delete backup.data.appSettings;
+      delete backup.data.calorieRecommendations;
+      backup.data.profile.sex = 'male';
+      backup.data.inferenceConfig.model = 'legacy-model';
+      backup.data.inferenceConfig.baseUrl = 'https://legacy.example.test/v1';
+    });
+    const management = createBackupManagement({
+      db,
+      now: () => new Date(FIXED_NOW.getTime()),
+    });
+    const prepared = management.prepareImport(JSON.stringify(legacy));
+    expect(prepared.schemaVersion).toBe(2);
+    expect(prepared.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: legacy.exportedAt,
+    });
+    expect(prepared.data.calorieRecommendations).toEqual([]);
+
+    await expect(management.importData(prepared)).resolves.toBeUndefined();
+    const after = await readSnapshot(db);
+    expect(after).toEqual(expectedSnapshot(legacy, { token }));
+    expect(after.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: legacy.exportedAt,
+    });
+    expect(after.calorieRecommendations).toEqual([]);
+    expect(after.profile.sex).toBe('male');
+    expect(after.inferenceConfig.model).toBe('legacy-model');
+    expect(after.inferenceConfig.apiToken).toBe(token);
+    expect(after.schemaMigrations).toEqual([1, 2, 3]);
+
+    // Exporting after a legacy import produces the current schema 3 envelope.
+    const exported = await management.exportData();
+    expect(exported.schemaVersion).toBe(3);
+    expect(exported.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: legacy.exportedAt,
+    });
+    expect(exported.data.calorieRecommendations).toEqual([]);
+    expect(JSON.stringify(exported)).not.toContain(token);
+  });
+
+  it('honors a custom schemaVersion option: expected 2 only accepts 2, current 3 accepts 2 and 3', async () => {
+    const managementV2 = createBackupManagement({
+      db,
+      schemaVersion: 2,
+      now: () => new Date(FIXED_NOW.getTime()),
+    });
+    const legacy = customBackup((document) => {
+      document.schemaVersion = 2;
+      delete document.data.appSettings;
+      delete document.data.calorieRecommendations;
+    });
     const backupV3 = customBackup((document) => {
       document.schemaVersion = 3;
     });
+    await seedBackup(db, baseBackup(), { token: 'token-options' });
+
+    // A custom schemaVersion 2 export is emitted with schemaVersion 2 and v2 defaults.
+    const exportedV2 = await managementV2.exportData();
+    expect(exportedV2.schemaVersion).toBe(2);
+    expect(exportedV2.data.appSettings.calorieRecommendationEnabled).toBe(false);
+    expect(exportedV2.data.calorieRecommendations).toEqual([]);
+    expect(managementV2.prepareImport(JSON.stringify(exportedV2)).schemaVersion).toBe(2);
+    expect(managementV2.prepareImport(JSON.stringify(legacy)).schemaVersion).toBe(2);
+    expect(captureErrorSync(managementV2, JSON.stringify(backupV3)).code).toBe(
+      'UNSUPPORTED_BACKUP_VERSION',
+    );
+    const preparedV3ForV2 = validateBackupDocument(backupV3, { schemaVersion: 3 });
+    expect((await captureErrorCode(managementV2.importData(preparedV3ForV2))).code).toBe(
+      'UNSUPPORTED_BACKUP_VERSION',
+    );
+
+    // Current management (schemaVersion 3) accepts both legacy 2 and current 3.
     const managementV3 = createBackupManagement({
       db,
       schemaVersion: 3,
       now: () => new Date(FIXED_NOW.getTime()),
     });
-    await seedBackup(db, backupV3, { token: 'token-v3' });
-    const exported = await managementV3.exportData();
-    expect(exported.schemaVersion).toBe(3);
-    expect(managementV3.prepareImport(JSON.stringify(exported))).toEqual(exported);
-
-    const backupV2 = baseBackup();
-    expect(captureErrorSync(managementV3, JSON.stringify(backupV2)).code).toBe(
-      'UNSUPPORTED_BACKUP_VERSION',
-    );
-
-    const preparedV3 = managementV3.prepareImport(JSON.stringify(exported));
-    await expect(managementV3.importData(preparedV3)).resolves.toBeUndefined();
-    const managementV2 = createBackupManagement({ db });
-    expect((await captureErrorCode(managementV2.importData(preparedV3))).code).toBe(
-      'UNSUPPORTED_BACKUP_VERSION',
-    );
+    const exportedV3 = await managementV3.exportData();
+    expect(exportedV3.schemaVersion).toBe(3);
+    expect(managementV3.prepareImport(JSON.stringify(exportedV3))).toEqual(exportedV3);
+    const preparedLegacy = managementV3.prepareImport(JSON.stringify(legacy));
+    expect(preparedLegacy.schemaVersion).toBe(2);
+    expect(preparedLegacy.data.appSettings).toEqual({
+      calorieRecommendationEnabled: false,
+      updatedAt: legacy.exportedAt,
+    });
+    expect(preparedLegacy.data.calorieRecommendations).toEqual([]);
+    await expect(managementV3.importData(preparedLegacy)).resolves.toBeUndefined();
+    const afterLegacy = await readSnapshot(db);
+    expect(afterLegacy.appSettings.calorieRecommendationEnabled).toBe(false);
+    expect(afterLegacy.calorieRecommendations).toEqual([]);
+    expect(afterLegacy.inferenceConfig.apiToken).toBe('token-options');
   });
 });
 

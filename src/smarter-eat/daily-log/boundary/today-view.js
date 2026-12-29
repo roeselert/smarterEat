@@ -8,11 +8,17 @@ import { formatGermanDate } from '../control/local-date.js';
 
 export function mountTodayView(
   container,
-  { dayLog, mountChat = null, onProfileRequired = null } = {},
+  {
+    dayLog,
+    mountChat = null,
+    mountRecommendation = null,
+    onProfileRequired = null,
+  } = {},
 ) {
   let disposed = false;
   let currentDay = null;
   let chatController = null;
+  let recommendationController = null;
   let profileController = null;
 
   const section = document.createElement('section');
@@ -41,6 +47,9 @@ export function mountTodayView(
   const metricsHost = document.createElement('div');
   metricsHost.className = 'metrics-host';
 
+  const recommendationHost = document.createElement('div');
+  recommendationHost.className = 'calorie-recommendation-host';
+
   const foodSection = document.createElement('section');
   foodSection.className = 'entry-section';
   const foodHeading = document.createElement('h3');
@@ -68,7 +77,13 @@ export function mountTodayView(
   const editHost = document.createElement('div');
   editHost.className = 'entry-edit-host';
 
-  dayContent.append(metricsHost, foodSection, movementSection, editHost);
+  dayContent.append(
+    metricsHost,
+    recommendationHost,
+    foodSection,
+    movementSection,
+    editHost,
+  );
   const chatHost = document.createElement('div');
   chatHost.className = 'chat-host';
   content.append(dayContent, chatHost);
@@ -196,6 +211,28 @@ export function mountTodayView(
     }
   }
 
+  async function ensureRecommendationMounted() {
+    if (
+      recommendationController ||
+      typeof mountRecommendation !== 'function' ||
+      disposed
+    ) {
+      return;
+    }
+    try {
+      const controller = await mountRecommendation(recommendationHost, {});
+      if (disposed) {
+        if (controller && typeof controller.destroy === 'function') {
+          controller.destroy();
+        }
+        return;
+      }
+      recommendationController = controller;
+    } catch {
+      recommendationHost.replaceChildren();
+    }
+  }
+
   async function refreshDay() {
     try {
       const day = await dayLog.getToday();
@@ -208,6 +245,15 @@ export function mountTodayView(
       profileGateHost.hidden = true;
       renderDay(day);
       await ensureChatMounted();
+      await ensureRecommendationMounted();
+      if (
+        recommendationController &&
+        typeof recommendationController.refresh === 'function'
+      ) {
+        Promise.resolve(
+          recommendationController.refresh({ day }),
+        ).catch(() => {});
+      }
     } catch (error) {
       if (disposed) {
         return;
@@ -246,6 +292,14 @@ export function mountTodayView(
         chatController.destroy();
       }
       chatController = null;
+      if (
+        recommendationController &&
+        typeof recommendationController.destroy === 'function'
+      ) {
+        recommendationController.destroy();
+      }
+      recommendationController = null;
+      recommendationHost.replaceChildren();
       container.replaceChildren();
     },
   };

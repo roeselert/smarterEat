@@ -123,7 +123,32 @@ const MIGRATION_2_STATEMENTS = [
   `,
 ];
 
-export const SCHEMA_VERSION = 2;
+const MIGRATION_3_STATEMENTS = [
+  `
+  CREATE TABLE IF NOT EXISTS app_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    calorie_recommendation_enabled BOOLEAN NOT NULL DEFAULT false,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )
+  `,
+  `
+  INSERT INTO app_settings (id, calorie_recommendation_enabled)
+  VALUES (1, false)
+  ON CONFLICT (id) DO NOTHING
+  `,
+  `
+  CREATE TABLE IF NOT EXISTS calorie_recommendation (
+    day_id BIGINT PRIMARY KEY REFERENCES day(id) ON DELETE CASCADE,
+    meal_description TEXT NOT NULL CHECK (char_length(meal_description) BETWEEN 1 AND 200),
+    meal_kcal INTEGER NOT NULL CHECK (meal_kcal BETWEEN 0 AND 20000),
+    recommendation_text TEXT NOT NULL CHECK (char_length(recommendation_text) BETWEEN 1 AND 500),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )
+  `,
+];
+
+export const SCHEMA_VERSION = 3;
 
 export const MIGRATIONS = Object.freeze([
   Object.freeze({
@@ -133,6 +158,10 @@ export const MIGRATIONS = Object.freeze([
   Object.freeze({
     version: 2,
     statements: Object.freeze(MIGRATION_2_STATEMENTS),
+  }),
+  Object.freeze({
+    version: 3,
+    statements: Object.freeze(MIGRATION_3_STATEMENTS),
   }),
 ]);
 

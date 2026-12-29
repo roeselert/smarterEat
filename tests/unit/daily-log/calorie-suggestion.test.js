@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import * as calorieSuggestionModule from '../../../src/smarter-eat/daily-log/entity/calorie-suggestion.js';
 import {
-  CALORIE_REDUCTION_RATIO,
   HIGH_CALORIE_MEAL_KCAL,
-  buildCalorieReductionSuggestion,
   isHighCalorieMeal,
+  selectQualifyingMeal,
 } from '../../../src/smarter-eat/daily-log/entity/calorie-suggestion.js';
 import { Day } from '../../../src/smarter-eat/daily-log/entity/day.js';
 import { FoodEntry } from '../../../src/smarter-eat/daily-log/entity/food-entry.js';
 import { MovementEntry } from '../../../src/smarter-eat/daily-log/entity/movement-entry.js';
+import { readRepoText } from '../../helpers/repo.js';
 
 function makeDay(foodEntries = [], movementEntries = []) {
   return new Day({
@@ -26,24 +27,33 @@ function makeDay(foodEntries = [], movementEntries = []) {
   });
 }
 
-describe('Calorie reduction suggestion for high-calorie meals', () => {
-  it('detects food entries at or above the high-calorie threshold', () => {
+function food(id, description, kcal) {
+  return new FoodEntry({ id, description, kcal, source: 'manual' });
+}
+
+describe('Qualifying high-calorie meal selection (FR-3, FR-6)', () => {
+  it('keeps the exact 500 kcal threshold and accepts finite numeric kcal only', () => {
     expect(HIGH_CALORIE_MEAL_KCAL).toBe(500);
     expect(isHighCalorieMeal({ kcal: 499 })).toBe(false);
     expect(isHighCalorieMeal({ kcal: 500 })).toBe(true);
     expect(isHighCalorieMeal({ kcal: 1200 })).toBe(true);
+    expect(isHighCalorieMeal({ kcal: 0 })).toBe(false);
     expect(isHighCalorieMeal(null)).toBe(false);
+    expect(isHighCalorieMeal(undefined)).toBe(false);
     expect(isHighCalorieMeal({ kcal: '700' })).toBe(false);
+    expect(isHighCalorieMeal({ kcal: Number.NaN })).toBe(false);
+    expect(isHighCalorieMeal({ kcal: Infinity })).toBe(false);
   });
 
-  it('returns no suggestion for low-calorie or missing entries', () => {
-    expect(buildCalorieReductionSuggestion(null)).toBeNull();
-    expect(buildCalorieReductionSuggestion(makeDay())).toBeNull();
+  it('returns null when there are no food entries or none reaches the threshold', () => {
+    expect(selectQualifyingMeal(null)).toBeNull();
+    expect(selectQualifyingMeal(undefined)).toBeNull();
+    expect(selectQualifyingMeal({})).toBeNull();
+    expect(selectQualifyingMeal(makeDay())).toBeNull();
     expect(
-      buildCalorieReductionSuggestion(
-        makeDay([new FoodEntry({ id: 1, description: 'Apfel', kcal: 120, source: 'manual' })]),
-      ),
+      selectQualifyingMeal(makeDay([food(1, 'Apfel', 120), food(2, 'Brot', 499)])),
     ).toBeNull();
+    expect(makeDay().qualifyingHighCalorieMeal()).toBeNull();
   });
 
   it('ignores movement entries even when they are high in calories', () => {
@@ -51,26 +61,51 @@ describe('Calorie reduction suggestion for high-calorie meals', () => {
       [],
       [new MovementEntry({ id: 1, description: 'Langer Lauf', kcal: 1500, source: 'manual' })],
     );
-    expect(buildCalorieReductionSuggestion(day)).toBeNull();
-    expect(day.calorieReductionSuggestion()).toBeNull();
+    expect(selectQualifyingMeal(day)).toBeNull();
+    expect(day.qualifyingHighCalorieMeal()).toBeNull();
   });
 
-  it('suggests a concrete reduction for the highest-calorie meal', () => {
+  it('selects the highest-calorie food entry, including exact threshold and low entries ignored', () => {
     const day = makeDay([
-      new FoodEntry({ id: 4, description: 'Pizza', kcal: 1000, source: 'manual' }),
-      new FoodEntry({ id: 5, description: 'Salat', kcal: 300, source: 'ai' }),
-      new FoodEntry({ id: 6, description: 'Burger', kcal: 700, source: 'manual' }),
+      food(1, 'Apfel', 300),
+      food(2, 'Pizza', 1000),
+      food(3, 'Salat', 500),
+      food(4, 'Burger', 700),
     ]);
-    const suggestion = day.calorieReductionSuggestion();
+    expect(selectQualifyingMeal(day)).toEqual({ description: 'Pizza', kcal: 1000 });
+    expect(day.qualifyingHighCalorieMeal()).toEqual({ description: 'Pizza', kcal: 1000 });
 
-    expect(suggestion).toEqual({
-      entryId: 4,
-      description: 'Pizza',
+    const exact = makeDay([food(5, 'Genau', 500)]);
+    expect(exact.qualifyingHighCalorieMeal()).toEqual({ description: 'Genau', kcal: 500 });
+  });
+
+  it('keeps the first highest-calorie entry in foodEntries order on ties', () => {
+    const day = makeDay([
+      food(10, 'Erste Pizza', 1000),
+      food(11, 'Zweite Pizza', 1000),
+      food(12, 'Dritte Pizza', 1000),
+    ]);
+    expect(day.qualifyingHighCalorieMeal()).toEqual({
+      description: 'Erste Pizza',
       kcal: 1000,
-      reductionKcal: Math.round(1000 * CALORIE_REDUCTION_RATIO),
-      reducedKcal: 800,
-      message:
-        'Nächstes Mal: Bei „Pizza“ eine kleinere Portion oder eine kalorienärmere Alternative wählen und so rund 200 kcal (20 % der Kalorien) einsparen – das sind noch etwa 800 kcal.',
     });
+  });
+
+  it('removes deterministic suggestion builders and fallback text from the source (FR-6)', () => {
+    expect('CALORIE_REDUCTION_RATIO' in calorieSuggestionModule).toBe(false);
+    expect('buildCalorieReductionSuggestion' in calorieSuggestionModule).toBe(false);
+    expect('calorieReductionSuggestion' in Day.prototype).toBe(false);
+
+    const source = readRepoText('src/smarter-eat/daily-log/entity/calorie-suggestion.js');
+    expect(source).not.toContain('CALORIE_REDUCTION_RATIO');
+    expect(source).not.toContain('buildCalorieReductionSuggestion');
+    expect(source).not.toContain('Nächstes Mal');
+    expect(source).not.toContain('kleinere Portion');
+    expect(source).not.toContain('einsparen');
+
+    const entryForm = readRepoText('src/smarter-eat/daily-log/boundary/entry-form.js');
+    expect(entryForm).not.toContain('calorie-suggestion');
+    expect(entryForm).not.toContain('buildCalorieReductionSuggestion');
+    expect(entryForm).not.toContain('calorieReductionSuggestion');
   });
 });

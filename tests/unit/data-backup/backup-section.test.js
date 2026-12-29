@@ -215,7 +215,7 @@ function preparedEnvelope({ profile = true, counts = {} } = {}) {
   return {
     format: 'smarter-eat-backup',
     formatVersion: 1,
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: '2026-05-15T10:00:00.000Z',
     data: {
       profile: profile
@@ -233,6 +233,11 @@ function preparedEnvelope({ profile = true, counts = {} } = {}) {
         model: 'test-model',
         updatedAt: '2026-05-15T08:30:00.000Z',
       },
+      appSettings: {
+        calorieRecommendationEnabled: true,
+        updatedAt: '2026-05-15T09:55:00.000Z',
+      },
+      calorieRecommendations: [],
     },
   };
 }

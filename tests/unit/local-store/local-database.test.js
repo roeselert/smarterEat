@@ -110,6 +110,27 @@ async function createV1Database() {
   return { raw, adapter };
 }
 
+async function createV2Database() {
+  const raw = new PGlite('memory://');
+  await raw.waitReady;
+  const adapter = createRawAdapter(raw);
+  await adapter.query(`
+    CREATE TABLE IF NOT EXISTS schema_migration (
+      version INTEGER PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
+  for (const migration of MIGRATIONS.slice(0, 2)) {
+    for (const statement of migration.statements) {
+      await adapter.query(statement);
+    }
+    await adapter.query('INSERT INTO schema_migration (version) VALUES ($1)', [
+      migration.version,
+    ]);
+  }
+  return { raw, adapter };
+}
+
 describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () => {
   it('requires a PGliteClass and transaction callback', async () => {
     await expect(createLocalDatabase({})).rejects.toThrow(TypeError);
@@ -121,28 +142,38 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
     }
   });
 
-  it('initializes schema v2 and seeds the default inference_config row', async () => {
-    expect(SCHEMA_VERSION).toBe(2);
-    expect(MIGRATIONS).toHaveLength(2);
+  it('initializes schema v3 and seeds the default inference_config and app_settings rows', async () => {
+    expect(SCHEMA_VERSION).toBe(3);
+    expect(MIGRATIONS).toHaveLength(3);
     expect(Object.isFrozen(MIGRATIONS)).toBe(true);
     expect(Object.isFrozen(MIGRATIONS[1])).toBe(true);
     expect(Object.isFrozen(MIGRATIONS[1].statements)).toBe(true);
+    expect(Object.isFrozen(MIGRATIONS[2])).toBe(true);
+    expect(Object.isFrozen(MIGRATIONS[2].statements)).toBe(true);
     const db = await createDb();
     try {
       const migrationRows = await db.many('SELECT * FROM schema_migration ORDER BY version');
-      expect(migrationRows).toHaveLength(2);
-      expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2]);
+      expect(migrationRows).toHaveLength(3);
+      expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2, 3]);
 
       const config = await db.one('SELECT * FROM inference_config WHERE id = $1', [1]);
       expect(config.base_url).toBe('https://router.huggingface.co/v1');
       expect(config.api_token).toBe('');
       expect(config.model).toBe('');
 
+      const settingsRows = await db.many('SELECT * FROM app_settings');
+      expect(settingsRows).toHaveLength(1);
+      expect(Number(settingsRows[0].id)).toBe(1);
+      expect(settingsRows[0].calorie_recommendation_enabled).toBe(false);
+      expect(settingsRows[0].updated_at).toBeTruthy();
+
       const tables = await db.many(
         `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`,
       );
       const names = tables.map((row) => row.table_name);
       for (const expected of [
+        'app_settings',
+        'calorie_recommendation',
         'chat_message',
         'chat_turn',
         'day',
@@ -172,10 +203,13 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       await runMigrations(db);
       await runMigrations(db);
       const migrationRows = await db.many('SELECT * FROM schema_migration ORDER BY version');
-      expect(migrationRows).toHaveLength(2);
-      expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2]);
+      expect(migrationRows).toHaveLength(3);
+      expect(migrationRows.map((row) => Number(row.version))).toEqual([1, 2, 3]);
       const configRows = await db.many('SELECT * FROM inference_config');
       expect(configRows).toHaveLength(1);
+      const settingsRows = await db.many('SELECT * FROM app_settings');
+      expect(settingsRows).toHaveLength(1);
+      expect(settingsRows[0].calorie_recommendation_enabled).toBe(false);
       const profileRows = await db.many('SELECT * FROM profile');
       expect(profileRows).toHaveLength(1);
       expect(Number(profileRows[0].age_years)).toBe(30);
@@ -443,7 +477,7 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       const versions = await adapter.many(
         'SELECT version FROM schema_migration ORDER BY version',
       );
-      expect(versions.map((row) => Number(row.version))).toEqual([1, 2]);
+      expect(versions.map((row) => Number(row.version))).toEqual([1, 2, 3]);
 
       const upgradedColumn = await adapter.one(
         `SELECT is_nullable FROM information_schema.columns
@@ -501,11 +535,149 @@ describe('local-store local-database and migrations (FR-2, NFR-2, NFR-4)', () =>
       const finalVersions = await adapter.many(
         'SELECT version FROM schema_migration ORDER BY version',
       );
-      expect(finalVersions.map((row) => Number(row.version))).toEqual([1, 2]);
+      expect(finalVersions.map((row) => Number(row.version))).toEqual([1, 2, 3]);
       expect(await adapter.many('SELECT * FROM chat_message')).toHaveLength(0);
       expect(await adapter.many('SELECT * FROM chat_turn')).toHaveLength(1);
+
+      // Migration v3 also ran on the upgraded database.
+      const v3Tables = await adapter.many(
+        `SELECT table_name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name IN ('app_settings', 'calorie_recommendation')`,
+      );
+      expect(v3Tables.map((row) => row.table_name).sort()).toEqual([
+        'app_settings',
+        'calorie_recommendation',
+      ]);
+      const settings = await adapter.many('SELECT * FROM app_settings');
+      expect(settings).toHaveLength(1);
+      expect(settings[0].calorie_recommendation_enabled).toBe(false);
     } finally {
       await raw.close();
+    }
+  });
+
+  it('FR-4/NFR-2: upgrades an existing schema v2 database to v3 with all data intact and idempotent re-runs', async () => {
+    const { raw, adapter } = await createV2Database();
+    try {
+      await adapter.query(
+        `INSERT INTO profile (id, sex, age_years, height_cm, weight_kg, goal_offset_kcal)
+         VALUES (1, 'female', 30, 165, 60, -200)`,
+      );
+      const day = await adapter.one(
+        `INSERT INTO day (day_date, profile_id, snapshot_sex, snapshot_age_years, snapshot_height_cm, snapshot_weight_kg, resting_energy_kcal, goal_offset_kcal)
+         VALUES ('2026-05-14', 1, 'female', 30, 165, 60, 1320, -200) RETURNING *`,
+      );
+      await adapter.query(
+        `INSERT INTO food_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4)`,
+        [day.id, 'V2 Eintrag', 700, 'manual'],
+      );
+      await adapter.query(
+        `INSERT INTO movement_entry (day_id, description, kcal, source) VALUES ($1, $2, $3, $4)`,
+        [day.id, 'V2 Lauf', 200, 'ai'],
+      );
+      const message = await adapter.one(
+        `INSERT INTO chat_message (role, content) VALUES ('user', $1) RETURNING *`,
+        ['V2 Frage'],
+      );
+      await adapter.query(
+        `INSERT INTO chat_turn (user_message_id, target_date, status) VALUES ($1, $2, $3)`,
+        [message.id, '2026-05-14', 'manual'],
+      );
+      await adapter.query(
+        `UPDATE inference_config SET base_url = $1, api_token = $2, model = $3 WHERE id = 1`,
+        ['https://v2.example.test/v1', 'v2-token', 'v2-model'],
+      );
+
+      await runMigrations(adapter);
+      const versions = await adapter.many(
+        'SELECT version FROM schema_migration ORDER BY version',
+      );
+      expect(versions.map((row) => Number(row.version))).toEqual([1, 2, 3]);
+
+      expect(await adapter.many('SELECT * FROM profile')).toHaveLength(1);
+      const dayRow = await adapter.one('SELECT * FROM day WHERE id = $1', [day.id]);
+      expect(dayRow.day_date).toBe('2026-05-14');
+      expect(Number(dayRow.resting_energy_kcal)).toBe(1320);
+      expect(await adapter.many('SELECT * FROM food_entry')).toHaveLength(1);
+      expect(await adapter.many('SELECT * FROM movement_entry')).toHaveLength(1);
+      expect(await adapter.many('SELECT * FROM chat_message')).toHaveLength(1);
+      expect(await adapter.many('SELECT * FROM chat_turn')).toHaveLength(1);
+      const config = await adapter.one('SELECT * FROM inference_config WHERE id = 1');
+      expect(config.api_token).toBe('v2-token');
+      expect(config.model).toBe('v2-model');
+
+      const settings = await adapter.many('SELECT * FROM app_settings');
+      expect(settings).toHaveLength(1);
+      expect(Number(settings[0].id)).toBe(1);
+      expect(settings[0].calorie_recommendation_enabled).toBe(false);
+      expect(await adapter.many('SELECT * FROM calorie_recommendation')).toHaveLength(0);
+
+      await runMigrations(adapter);
+      await runMigrations(adapter);
+      const finalVersions = await adapter.many(
+        'SELECT version FROM schema_migration ORDER BY version',
+      );
+      expect(finalVersions.map((row) => Number(row.version))).toEqual([1, 2, 3]);
+      expect(await adapter.many('SELECT * FROM app_settings')).toHaveLength(1);
+      expect(await adapter.many('SELECT * FROM food_entry')).toHaveLength(1);
+    } finally {
+      await raw.close();
+    }
+  });
+
+  it('FR-4: enforces calorie_recommendation constraints, primary key, app_settings checks and day cascade', async () => {
+    const db = await createDb();
+    try {
+      await db.query(
+        `INSERT INTO profile (id, sex, age_years, height_cm, weight_kg, goal_offset_kcal)
+         VALUES (1, 'male', 30, 180, 80, NULL)`,
+      );
+      const day = await db.one(
+        `INSERT INTO day (day_date, profile_id, snapshot_sex, snapshot_age_years, snapshot_height_cm, snapshot_weight_kg, resting_energy_kcal, goal_offset_kcal)
+         VALUES ('2026-05-15', 1, 'male', 30, 180, 80, 1780, NULL) RETURNING *`,
+      );
+      const insertSql = `INSERT INTO calorie_recommendation
+        (day_id, meal_description, meal_kcal, recommendation_text)
+        VALUES ($1, $2, $3, $4)`;
+
+      for (const [description, kcal, text] of [
+        ['', 500, 'Empfehlung'],
+        ['x'.repeat(201), 500, 'Empfehlung'],
+        ['Pizza', -1, 'Empfehlung'],
+        ['Pizza', 20001, 'Empfehlung'],
+        ['Pizza', 500, ''],
+        ['Pizza', 500, 'x'.repeat(501)],
+      ]) {
+        await expect(db.query(insertSql, [day.id, description, kcal, text])).rejects.toThrow();
+      }
+
+      // Boundary values are accepted.
+      await db.query(insertSql, [day.id, 'x'.repeat(200), 0, 'y'.repeat(500)]);
+      const stored = await db.one(
+        'SELECT * FROM calorie_recommendation WHERE day_id = $1',
+        [day.id],
+      );
+      expect(stored.meal_description).toHaveLength(200);
+      expect(Number(stored.meal_kcal)).toBe(0);
+      expect(stored.recommendation_text).toHaveLength(500);
+
+      // Primary key: one recommendation per day.
+      await expect(db.query(insertSql, [day.id, 'Pizza', 500, 'Empfehlung'])).rejects.toThrow();
+      // FK: unknown day id is rejected.
+      await expect(db.query(insertSql, [9999, 'Pizza', 500, 'Empfehlung'])).rejects.toThrow();
+
+      // app_settings is restricted to the single row id = 1.
+      await expect(db.query('INSERT INTO app_settings (id, calorie_recommendation_enabled) VALUES (2, false)')).rejects.toThrow();
+      await expect(
+        db.query('UPDATE app_settings SET calorie_recommendation_enabled = NULL WHERE id = 1'),
+      ).rejects.toThrow();
+      expect(await db.many('SELECT * FROM app_settings')).toHaveLength(1);
+
+      // Deleting the day cascades to the cached recommendation.
+      await db.query('DELETE FROM day WHERE id = $1', [day.id]);
+      expect(await db.many('SELECT * FROM calorie_recommendation')).toHaveLength(0);
+    } finally {
+      await db.close();
     }
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   entryErrorMessage,
+  renderDayMetrics,
   renderEntryList,
 } from '../../../src/smarter-eat/daily-log/boundary/entry-form.js';
 
@@ -268,6 +269,48 @@ describe('renderEntryList copy hook (FR-1, FR-2, NFR-3)', () => {
     expect(copyButtons[0].textContent).toBe('Nach heute übernehmen');
     expect(copyButtons[0].getAttribute('aria-label')).toBe(
       '„Brot“ nach heute übernehmen',
+    );
+  });
+});
+
+describe('renderDayMetrics has no calorie-reduction suggestion (FR-6)', () => {
+  function makeDay(foodEntries) {
+    return {
+      foodEntries,
+      movementEntries: [],
+      goalOffsetKcal: null,
+      snapshot: { restingEnergyKcal: 1780 },
+      intakeKcal: () => foodEntries.reduce((sum, entry) => sum + entry.kcal, 0),
+      movementKcal: () => 0,
+      expenditureKcal: () => 1780,
+      effectiveBudgetKcal: () => 1780,
+      remainingKcal: () => 1780 - foodEntries.reduce((sum, entry) => sum + entry.kcal, 0),
+      trafficLight: () => 'yellow',
+    };
+  }
+
+  it('renders traffic light and metrics only and never a suggestion box or deterministic text', () => {
+    const host = createFakeElement('div');
+    const day = makeDay([{ description: 'Pizza Salami', kcal: 1000 }]);
+    renderDayMetrics(host, day);
+
+    expect(findTestId(host, 'traffic-light')).toHaveLength(1);
+    expect(findTestId(host, 'calorie-suggestion')).toEqual([]);
+    expect(findTestId(host, 'calorie-suggestion-text')).toEqual([]);
+    expect(findTestId(host, 'intake')[0].textContent).toBe('1000 kcal');
+    const text = JSON.stringify(
+      findAll(host, () => true).map((node) => node.textContent),
+    );
+    expect(text).not.toContain('Tipp für das nächste Mal');
+    expect(text).not.toContain('Nächstes Mal');
+    expect(text).not.toContain('kleinere Portion');
+    expect(text).not.toContain('einsparen');
+
+    const emptyHost = createFakeElement('div');
+    renderDayMetrics(emptyHost, null);
+    expect(findTestId(emptyHost, 'calorie-suggestion')).toEqual([]);
+    expect(emptyHost.children[0].textContent).toBe(
+      'Für diesen Tag gibt es noch keine Einträge.',
     );
   });
 });

@@ -4,6 +4,7 @@ export const BACKUP_FORMAT_VERSION = 1;
 const MAX_BASE_URL_LENGTH = 2048;
 const MAX_MODEL_LENGTH = 200;
 const MAX_DESCRIPTION_LENGTH = 200;
+const MAX_CALORIE_RECOMMENDATION_LENGTH = 500;
 const MAX_CHAT_CONTENT_LENGTH = 10000;
 const MAX_KCAL = 20000;
 const MIN_GOAL_OFFSET = -5000;
@@ -489,6 +490,66 @@ function normalizeInferenceConfig(value) {
   };
 }
 
+function normalizeAppSettings(value) {
+  const settings = requireObject(value, 'App-Einstellungen');
+  if (typeof settings.calorieRecommendationEnabled !== 'boolean') {
+    throw invalidBackup('Kalorien-Empfehlung-Einstellung ist ungültig.');
+  }
+  return {
+    calorieRecommendationEnabled: settings.calorieRecommendationEnabled,
+    updatedAt: requireTimestamp(
+      settings.updatedAt,
+      'App-Einstellungen-Zeitstempel',
+    ),
+  };
+}
+
+function normalizeCalorieRecommendations(values, dayIds) {
+  const seenDayIds = new Set();
+  return values.map((value) => {
+    const recommendation = requireObject(value, 'Kalorien-Empfehlung');
+    const dayId = requirePositiveId(
+      recommendation.dayId,
+      'Empfehlungs-Tageszuordnung',
+    );
+    if (seenDayIds.has(dayId)) {
+      throw invalidBackup('Empfehlungs-Tageszuordnungen sind nicht eindeutig.');
+    }
+    seenDayIds.add(dayId);
+    if (!dayIds.has(dayId)) {
+      throw invalidBackup('Empfehlungs-Tageszuordnung ist ungültig.');
+    }
+
+    return {
+      dayId,
+      mealDescription: requireText(
+        recommendation.mealDescription,
+        MAX_DESCRIPTION_LENGTH,
+        'Empfehlungs-Mahlzeitbeschreibung',
+      ),
+      mealKcal: requireIntegerInRange(
+        recommendation.mealKcal,
+        0,
+        MAX_KCAL,
+        'Empfehlungs-Kalorien',
+      ),
+      recommendationText: requireText(
+        recommendation.recommendationText,
+        MAX_CALORIE_RECOMMENDATION_LENGTH,
+        'Empfehlungs-Text',
+      ),
+      createdAt: requireTimestamp(
+        recommendation.createdAt,
+        'Empfehlungs-Erstellung',
+      ),
+      updatedAt: requireTimestamp(
+        recommendation.updatedAt,
+        'Empfehlungs-Aktualisierung',
+      ),
+    };
+  });
+}
+
 function deepFreeze(value) {
   if (isObject(value) || Array.isArray(value)) {
     if (!Object.isFrozen(value)) {
@@ -527,7 +588,7 @@ export function validateBackupDocument(document, options = {}) {
   ) {
     throw invalidBackup('Schema-Version ist ungültig.');
   }
-  const expectedSchemaVersion = schemaVersion ?? 2;
+  const expectedSchemaVersion = schemaVersion ?? 3;
   const rawSchemaVersion = document.schemaVersion;
   if (
     rawSchemaVersion === undefined ||
@@ -537,7 +598,9 @@ export function validateBackupDocument(document, options = {}) {
   ) {
     throw invalidBackup('Schema-Version ist ungültig.');
   }
-  if (rawSchemaVersion !== expectedSchemaVersion) {
+  const supportedSchemaVersions =
+    expectedSchemaVersion === 3 ? [2, 3] : [expectedSchemaVersion];
+  if (!supportedSchemaVersions.includes(rawSchemaVersion)) {
     throw unsupportedBackupVersion(
       'Diese Sicherungsdatei wird von dieser App-Version nicht unterstützt.',
     );
@@ -593,10 +656,26 @@ export function validateBackupDocument(document, options = {}) {
 
   const inferenceConfig = normalizeInferenceConfig(data.inferenceConfig);
 
+  let appSettings;
+  let calorieRecommendations;
+  if (rawSchemaVersion === 3) {
+    appSettings = normalizeAppSettings(data.appSettings);
+    calorieRecommendations = normalizeCalorieRecommendations(
+      requireArray(data, 'calorieRecommendations', 'Kalorien-Empfehlungen'),
+      dayIds,
+    );
+  } else {
+    appSettings = {
+      calorieRecommendationEnabled: false,
+      updatedAt: exportedAt,
+    };
+    calorieRecommendations = [];
+  }
+
   return deepFreeze({
     format: BACKUP_FORMAT,
     formatVersion: BACKUP_FORMAT_VERSION,
-    schemaVersion: expectedSchemaVersion,
+    schemaVersion: rawSchemaVersion,
     exportedAt,
     data: {
       profile,
@@ -608,6 +687,8 @@ export function validateBackupDocument(document, options = {}) {
       foodProposals,
       proposalItems,
       inferenceConfig,
+      appSettings,
+      calorieRecommendations,
     },
   });
 }

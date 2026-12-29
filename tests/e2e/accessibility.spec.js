@@ -429,6 +429,121 @@ test.describe('Accessibility (WCAG 2.2 AA oriented)', () => {
     expect(diagnostics.pageErrors).toEqual([]);
   });
 
+  test('FR-1/FR-2/NFR-4: Kalorien-Empfehlung switch and Today recommendation are axe-clean, keyboard operable, German and 360px-safe', async ({
+    page,
+  }) => {
+    const diagnostics = await installDiagnostics(page);
+    const stub = await installAiStub(page);
+    const recommendationText =
+      'Nächstes Mal bei Pizza Salami die Portion halbieren und so 500 kcal sparen.';
+    stub.respondContent(JSON.stringify({ recommendation: recommendationText }));
+    await page.setViewportSize({ width: 360, height: 800 });
+    await startAppWithProfile(page, PROFILE_MALE);
+    await addManualTodayEntry(page, {
+      kind: 'food',
+      description: 'Pizza Salami',
+      kcal: 1000,
+    });
+    await configureAi(page);
+
+    const section = page.getByTestId('recommendation-settings-section');
+    await expect(section).toBeVisible();
+    await expect(section.locator('h2')).toHaveText('Kalorien-Empfehlung');
+    const switchInput = page.getByTestId('recommendation-enabled-switch');
+    await expect(switchInput).toHaveAttribute('role', 'switch');
+    await expect(switchInput).not.toBeChecked();
+    await expect(
+      page.getByLabel('Empfehlung zur Kalorienreduktion anzeigen'),
+    ).toHaveAttribute('data-testid', 'recommendation-enabled-switch');
+    await expect(
+      page.getByLabel('Empfehlung zur Kalorienreduktion anzeigen'),
+    ).toHaveAttribute('role', 'switch');
+    await expect(section).toContainText(
+      'Dabei werden nur Beschreibung und Kalorienzahl der Mahlzeit an den KI-Anbieter gesendet; Profil, Chat-Verlauf und Tagesbudget werden nicht übermittelt.',
+    );
+    await expect(page.getByTestId('recommendation-settings-status')).toHaveAttribute(
+      'role',
+      'status',
+    );
+    await expect(page.getByTestId('recommendation-settings-error')).toHaveAttribute(
+      'role',
+      'alert',
+    );
+    expect(await seriousViolations(page)).toEqual([]);
+    let overflow = await horizontalOverflow(page);
+    expect(
+      overflow.overflow,
+      `Horizontaler Überlauf Einstellungen/Kalorien-Empfehlung: ${JSON.stringify(overflow)}`,
+    ).toBeLessThanOrEqual(0);
+
+    await tabToTestId(page, 'recommendation-enabled-switch');
+    const focusStyle = await page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth };
+    });
+    expect(focusStyle.outlineStyle).not.toBe('none');
+    expect(focusStyle.outlineWidth).not.toBe('0px');
+
+    await page.keyboard.press('Space');
+    await expect(switchInput).toBeChecked();
+    await expect(page.getByTestId('recommendation-settings-status')).toHaveText(
+      'Empfehlung ist aktiviert.',
+    );
+
+    overflow = await horizontalOverflow(page);
+    expect(overflow.overflow).toBeLessThanOrEqual(0);
+
+    await navigate(page, 'today');
+    const suggestion = page.getByTestId('calorie-suggestion');
+    await expect(suggestion).toBeVisible();
+    await expect(suggestion).toHaveAttribute('aria-label', 'Tipp zur Kalorienreduktion');
+    await expect(suggestion.locator('h4')).toHaveText('Tipp für das nächste Mal');
+    await expect(page.getByTestId('calorie-suggestion-text')).toHaveText(
+      recommendationText,
+    );
+    await expect(page.locator('.calorie-recommendation-view')).toHaveAttribute(
+      'aria-live',
+      'polite',
+    );
+    expect(await seriousViolations(page)).toEqual([]);
+    overflow = await horizontalOverflow(page);
+    expect(
+      overflow.overflow,
+      `Horizontaler Überlauf Heute/Kalorien-Empfehlung: ${JSON.stringify(overflow)}`,
+    ).toBeLessThanOrEqual(0);
+    expect(stub.requests).toHaveLength(1);
+    expect(diagnostics.pageErrors).toEqual([]);
+  });
+
+  test('FR-1/NFR-4: keyboard activation of the recommendation switch preserves visible focus', async ({
+    page,
+  }) => {
+    await startAppWithProfile(page, PROFILE_MALE);
+    await openSettings(page);
+    const switchInput = page.getByTestId('recommendation-enabled-switch');
+    await tabToTestId(page, 'recommendation-enabled-switch');
+    await expect(switchInput).toBeFocused();
+    const beforeStyle = await page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth };
+    });
+    expect(beforeStyle.outlineStyle).not.toBe('none');
+    expect(beforeStyle.outlineWidth).not.toBe('0px');
+
+    await page.keyboard.press('Enter');
+    await expect(switchInput).toBeChecked();
+    await expect(page.getByTestId('recommendation-settings-status')).toHaveText(
+      'Empfehlung ist aktiviert.',
+    );
+    await expect(switchInput).toBeFocused();
+    const afterStyle = await page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth };
+    });
+    expect(afterStyle.outlineStyle).not.toBe('none');
+    expect(afterStyle.outlineWidth).not.toBe('0px');
+  });
+
   test('FR-2/NFR-3: chat clear control is accessible, keyboard operable, German and has no 360px overflow', async ({
     page,
   }) => {

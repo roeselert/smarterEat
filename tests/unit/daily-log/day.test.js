@@ -300,6 +300,28 @@ describe('Day entity formulas and invariants (FR-5, FR-7, FR-8)', () => {
     }).toThrow(TypeError);
   });
 
+  it('FR-6: exposes qualifyingHighCalorieMeal for the recommendation control and no deterministic suggestion method', () => {
+    const day = makeDay({
+      foodEntries: [
+        new FoodEntry({ description: 'Apfel', kcal: 300, source: 'manual' }),
+        new FoodEntry({ description: 'Pizza', kcal: 1000, source: 'manual' }),
+      ],
+      movementEntries: [new MovementEntry({ description: 'Lauf', kcal: 1200, source: 'manual' })],
+    });
+    expect(day.qualifyingHighCalorieMeal()).toEqual({ description: 'Pizza', kcal: 1000 });
+    expect('calorieReductionSuggestion' in day).toBe(false);
+
+    const tieDay = makeDay({
+      foodEntries: [
+        new FoodEntry({ description: 'Erste', kcal: 800, source: 'manual' }),
+        new FoodEntry({ description: 'Zweite', kcal: 800, source: 'manual' }),
+      ],
+    });
+    expect(tieDay.qualifyingHighCalorieMeal()).toEqual({ description: 'Erste', kcal: 800 });
+
+    expect(makeDay().qualifyingHighCalorieMeal()).toBeNull();
+  });
+
   it('hydrates from a row and validates snapshot BMR in snapshot instance', () => {
     const day = Day.fromRow(
       {
