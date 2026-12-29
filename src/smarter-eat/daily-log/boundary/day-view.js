@@ -12,6 +12,8 @@ export function mountDayView(
 ) {
   let disposed = false;
   let firstLoad = true;
+  let copyBusy = false;
+  let currentDay = null;
 
   const section = document.createElement('section');
   section.className = 'day-view';
@@ -60,6 +62,28 @@ export function mountDayView(
   movementList.dataset.testid = 'past-movement-list';
   movementSection.append(movementHeading, movementEmpty, movementList);
 
+  const copySection = document.createElement('section');
+  copySection.className = 'day-copy-action';
+
+  const copyButton = document.createElement('button');
+  copyButton.type = 'button';
+  copyButton.className = 'secondary';
+  copyButton.textContent = 'Einträge in heute übernehmen';
+  copyButton.dataset.testid = 'copy-day-to-today';
+  copyButton.disabled = true;
+
+  const copyStatus = document.createElement('p');
+  copyStatus.className = 'day-copy-status';
+  copyStatus.dataset.testid = 'copy-day-status';
+  copyStatus.setAttribute('role', 'status');
+
+  const copyError = document.createElement('p');
+  copyError.className = 'error';
+  copyError.dataset.testid = 'copy-day-error';
+  copyError.setAttribute('role', 'alert');
+
+  copySection.append(copyButton, copyStatus, copyError);
+
   const editHost = document.createElement('div');
   editHost.className = 'entry-edit-host';
 
@@ -105,6 +129,7 @@ export function mountDayView(
     metricsHost,
     foodSection,
     movementSection,
+    copySection,
     editHost,
     addHost,
   );
@@ -164,7 +189,44 @@ export function mountDayView(
     }
   }
 
+  function updateCopyAction(day) {
+    copyButton.disabled = disposed || copyBusy || !day || !day.hasEntries();
+  }
+
+  async function handleCopy() {
+    if (disposed || copyBusy) {
+      return;
+    }
+    copyStatus.textContent = '';
+    copyError.textContent = '';
+    copyBusy = true;
+    updateCopyAction(currentDay);
+    try {
+      const result = await dayLog.copyEntriesToToday(dateKey);
+      if (disposed) {
+        return;
+      }
+      copyBusy = false;
+      updateCopyAction(currentDay);
+      const copiedCount = result?.copiedCount ?? 0;
+      copyStatus.textContent =
+        copiedCount === 1
+          ? '1 Eintrag wurde nach heute übernommen.'
+          : `${copiedCount} Einträge wurden nach heute übernommen.`;
+    } catch (error) {
+      if (disposed) {
+        return;
+      }
+      copyBusy = false;
+      updateCopyAction(currentDay);
+      copyError.textContent = entryErrorMessage(error);
+    }
+  }
+
+  copyButton.addEventListener('click', handleCopy);
+
   function renderDay(day) {
+    currentDay = day;
     renderDayMetrics(metricsHost, day);
     const foodEntries = day ? day.foodEntries : [];
     const movementEntries = day ? day.movementEntries : [];
@@ -188,6 +250,7 @@ export function mountDayView(
       type: 'movement',
       ...pastHandlers,
     });
+    updateCopyAction(day);
   }
 
   async function loadAndRender() {
@@ -223,6 +286,7 @@ export function mountDayView(
     refresh: loadAndRender,
     destroy() {
       disposed = true;
+      updateCopyAction(currentDay);
       closeEditForm();
       container.replaceChildren();
     },

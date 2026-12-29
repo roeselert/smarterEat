@@ -466,6 +466,36 @@ form {
   font-size: 0.9rem;
 }
 
+.day-copy-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.day-copy-action button {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.day-copy-status {
+  margin: 0;
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.day-copy-status:empty {
+  display: none;
+}
+
+.day-copy-action .error {
+  margin: 0;
+}
+
 .entry-edit-host,
 .add-entry-section,
 .profile-section,

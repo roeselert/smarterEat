@@ -7,7 +7,7 @@
  * PRECACHE_URLS when files are added or removed. Cache-first responses mean
  * clients keep the previous version until the cache name changes.
  */
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;
 const APP_SHELL_URL = './index.html';
 

@@ -31,6 +31,13 @@ const ENTRY_SQL = Object.freeze({
   }),
 });
 
+const COPY_SQL = Object.freeze({
+  food:
+    'INSERT INTO food_entry (day_id, description, kcal, source) SELECT $1, description, kcal, $2 FROM food_entry WHERE day_id = $3 ORDER BY id ASC',
+  movement:
+    'INSERT INTO movement_entry (day_id, description, kcal, source) SELECT $1, description, kcal, $2 FROM movement_entry WHERE day_id = $3 ORDER BY id ASC',
+});
+
 export function createDayLog({ db, profileManagement, now = () => new Date() } = {}) {
   if (!db) {
     throw new TypeError('db ist erforderlich');
@@ -323,6 +330,41 @@ export function createDayLog({ db, profileManagement, now = () => new Date() } =
     });
   }
 
+  async function copyEntriesToToday(sourceDateKey) {
+    const { today, isToday } = validateDateKey(sourceDateKey);
+    if (isToday) {
+      throw dayLogError(
+        'COPY_SOURCE_NOT_PAST',
+        'Nur Einträge vergangener Tage können nach heute übernommen werden.',
+      );
+    }
+
+    return db.transaction(async (tx) => {
+      const sourceDay = await loadDayByDate(tx, sourceDateKey);
+      if (!sourceDay || !sourceDay.hasEntries()) {
+        throw dayLogError(
+          'NO_ENTRIES_TO_COPY',
+          'Für diesen Tag gibt es keine Einträge zum Übernehmen.',
+        );
+      }
+
+      const todayRow = await ensureDayForEntry(tx, today);
+      await tx.query(COPY_SQL.food, [todayRow.id, 'manual', sourceDay.id]);
+      await tx.query(COPY_SQL.movement, [todayRow.id, 'manual', sourceDay.id]);
+      const copiedFoodCount = sourceDay.foodEntries.length;
+      const copiedMovementCount = sourceDay.movementEntries.length;
+      const day = await loadDayByDate(tx, today);
+      return {
+        sourceDateKey,
+        targetDateKey: today,
+        copiedFoodCount,
+        copiedMovementCount,
+        copiedCount: copiedFoodCount + copiedMovementCount,
+        day,
+      };
+    });
+  }
+
   return {
     getToday,
     getDay,
@@ -334,6 +376,7 @@ export function createDayLog({ db, profileManagement, now = () => new Date() } =
     deleteFoodEntry,
     deleteMovementEntry,
     addEntries,
+    copyEntriesToToday,
   };
 }
 
