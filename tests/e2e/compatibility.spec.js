@@ -222,7 +222,13 @@ test.describe('Compatibility, localization and static deployment', () => {
     expect(bodyText).toContain('Modell');
     expect(bodyText).toContain('KI ist nicht konfiguriert.');
     expect(bodyText).toContain('nur das Modell wird lokal gespeichert');
-    expect(bodyText).not.toContain('API-Token');
+    // The data-backup note intentionally says tokens are not stored, so assert
+    // the removed legacy token/base-URL controls and labels are absent instead.
+    await expect(page.getByTestId('inference-base-url')).toHaveCount(0);
+    await expect(page.getByTestId('inference-token')).toHaveCount(0);
+    await expect(page.getByTestId('inference-clear-token')).toHaveCount(0);
+    expect(bodyText).not.toContain('Token gespeichert');
+    expect(bodyText).not.toContain('Token löschen');
     expect(bodyText).not.toMatch(/\b(Settings|Save|Cancel|Model|Delete|Remove)\b/);
 
     // German validation errors in the UI use German copy, never raw codes.
