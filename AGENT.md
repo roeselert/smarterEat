@@ -24,14 +24,15 @@
 | Name | Einsatzzweck | Erläuterung |
 |---|---|---|
 | Use Boundary-Control-Entity (BCE)| Use the pattern to structure the code | https://bce.design/ |
-| CI/CD pipeline | build and develop the app | in addition run code quality checks and automated tests |
+| CI/CD pipeline | build and develop the app | in addition run code quality checks and automated tests; deploy workflows for GitHub Pages and Cloudflare Workers gate on `npm run check` and share `npm run stage:site` |
 | Always use prepared statemsntds | Accessing database | always use prepared statements to prevent sql-injection |
 
 # Deployment 
 | Technologie | Einsatzzweck | Erläuterung |
 |---|---|---|
-| `Github pages` | `Hosting` | `` |
-| `pglite` | `RDBMS` | `` |
+| `Github pages` | `Hosting` | Static runtime files from shared `_site` staging (`npm run stage:site`) under `/smarter-eat/`; `_headers` is not evaluated, meta CSP remains active |
+| `Cloudflare Workers` | `Hosting` | Assets-only Worker `smarter-eat` from `wrangler.jsonc` and `_site`, default `workers.dev` root, applies `_headers` security/cache rules |
+| `pglite` | `RDBMS` | Local origin-scoped IndexedDB storage |
 | `Browser` | `Runs PWA locally` | `` |
  
 ---

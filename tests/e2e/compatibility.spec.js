@@ -59,12 +59,26 @@ test.describe('Compatibility, localization and static deployment', () => {
     expect(precache.every((entry) => entry.startsWith('./'))).toBe(true);
 
     const pages = readRepoText('.github/workflows/pages.yml');
-    expect(pages).toMatch(
-      /cp -R index\.html manifest\.webmanifest sw\.js styles icons src vendor _site\//,
-    );
+    expect(pages).toContain('npm run stage:site');
+    expect(pages).not.toMatch(/\bcp\s+-R\b/);
     expect(pages).not.toMatch(/cp[^\n]*(?:tests|docs|package\.json|package-lock\.json)/);
     expect(pages).toContain('npm run check');
     expect(pages).toContain('npx playwright install --with-deps chromium');
+    expect(pages).toContain('actions/upload-pages-artifact@v5');
+    expect(pages).toContain('actions/deploy-pages@v5');
+
+    const cloudflare = readRepoText('.github/workflows/cloudflare.yml');
+    expect(cloudflare).toContain('npm run check');
+    expect(cloudflare).toContain('npm run stage:site');
+    expect(cloudflare).toContain('cloudflare/wrangler-action@v3');
+    expect(cloudflare).not.toMatch(/\bcp\s+-R\b/);
+    const wranglerConfig = JSON.parse(readRepoText('wrangler.jsonc'));
+    expect(wranglerConfig.name).toBe('smarter-eat');
+    expect(wranglerConfig.assets.directory).toBe('./_site');
+    const headers = readRepoText('_headers');
+    expect(headers).toContain('X-Content-Type-Options: nosniff');
+    expect(headers).toContain('Cache-Control: no-cache');
+    expect(readRepoText('scripts/stage-site.mjs')).toContain("'_headers'");
     const ci = readRepoText('.github/workflows/ci.yml');
     expect(ci).toContain('node-version: 22');
     expect(ci).toContain('npm run check');

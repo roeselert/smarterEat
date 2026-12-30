@@ -13,6 +13,10 @@
     "test:unit": "vitest run --config tests/vitest.config.js",
     "test:e2e": "playwright test --config tests/playwright.config.js",
     "test": "npm run test:unit && npm run test:e2e",
+    "stage:site": "node scripts/stage-site.mjs",
+    "preview:cloudflare": "npm run stage:site && wrangler dev",
+    "deploy:cloudflare": "npm run stage:site && wrangler deploy",
+    "deploy:cloudflare:dry-run": "npm run stage:site && wrangler deploy --dry-run",
     "check": "npm run lint && npm run duplication && npm run test:unit && npm run test:e2e && npm audit --omit=dev --audit-level=high"
   },
   "devDependencies": {
@@ -24,6 +28,7 @@
     "eslint": "10.17.0",
     "globals": "17.15.1",
     "jscpd": "5.4.4",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "wrangler": "4.177.0"
   }
 }

@@ -25,6 +25,7 @@ import {
   listRepoFiles,
   readPngDimensions,
   readRepoText,
+  repoFileExists,
   serviceWorkerCacheName,
 } from '../helpers/repo.js';
 
@@ -86,6 +87,10 @@ test.describe('Offline PWA, service worker cache and manifest', () => {
       .map((relative) => relative.replace(/^\.\//, ''))
       .sort();
     expect(precachePaths).toEqual(runtimePaths);
+    // _headers ist Cloudflare-Deployment-Konfiguration und kein Runtime-Asset.
+    expect(precachePaths).not.toContain('_headers');
+    expect(precacheUrls).not.toContain('./_headers');
+    expect(repoFileExists('_headers')).toBe(true);
 
     const sw = readRepoText('sw.js');
     expect(sw).toMatch(/const CACHE_VERSION = 'v\d+';/);

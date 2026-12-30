@@ -27,7 +27,7 @@ python3 -m http.server 8080
 # im Browser öffnen: http://localhost:8080/
 ```
 
-Für Tests unter einem Unterpfad (analog zu GitHub Pages `/smarter-eat/`) wird im Test-Setup `tests/static-server.mjs` verwendet (Tester-eigener Code). Alle Laufzeit-URLs in `index.html`, `manifest.webmanifest`, `sw.js` und den ES-Modulen sind relativ, damit die App sowohl unter `/` als auch unter einem Unterpfad funktioniert.
+Für Tests unter einem Unterpfad (analog zu GitHub Pages `/smarter-eat/`) wird im Test-Setup `tests/static-server.mjs` verwendet (Tester-eigener Code). Alle Laufzeit-URLs in `index.html`, `manifest.webmanifest`, `sw.js` und den ES-Modulen sind relativ, damit die App sowohl unter `/` als auch unter einem Unterpfad funktioniert. Für die lokale Cloudflare-Vorschau staged `npm run stage:site` die Laufzeitdateien nach `_site` und `npm run preview:cloudflare` startet `wrangler dev` (siehe Deployment).
 
 Es gibt **keinen** Build-Schritt und keine Laufzeit-Abhängigkeiten (`dependencies` in `package.json` ist leer). `devDependencies` dienen ausschließlich Entwicklung, Tests, Linting und CI.
 
@@ -62,19 +62,53 @@ git config core.hooksPath .githooks
 
 Der Hook führt `npm run lint` und `npm run duplication` aus. Die CI bleibt die maßgebliche Qualitätsinstanz.
 
-## Deployment auf GitHub Pages
+## Deployment (GitHub Pages und Cloudflare Workers)
 
-`.github/workflows/pages.yml` baut nach erfolgreichem `npm run check` ein `_site`-Verzeichnis, das **nur** die Laufzeitdateien enthält:
+Die App wird über zwei statische Ziele ausgeliefert, die beide denselben, ausschließlich für die Laufzeit bestimmten `_site`-Ordner verwenden. Beide Deployment-Workflows rufen denselben Staging-Befehl `npm run stage:site` (`scripts/stage-site.mjs`, nur Node-Built-ins) auf, der `_site` sauber neu erzeugt, veraltete Dateien entfernt und bei fehlenden Pflichtdateien mit Fehler abbricht, ohne eine frühere gültige Version zu beschädigen. `_site` enthält **nur**:
 
 - `index.html`
 - `manifest.webmanifest`
 - `sw.js`
+- `_headers`
 - `styles/`
 - `icons/`
 - `src/`
 - `vendor/`
 
-Anschließend wird `_site` über GitHub Pages veröffentlicht. Die App funktioniert dadurch auch unter einem Unterpfad wie `https://<user>.github.io/smarter-eat/`. Da Routen nur im Speicher gehalten werden (keine History-API-Tiefenpfade), sind keine Server-Rewrites nötig.
+Tests, Docs, `package.json`, `package-lock.json`, Workflows, `scripts/`, `wrangler.jsonc` und `node_modules/` werden nie ausgeliefert. `_headers` ist keine Laufzeitdatei der App, wird nicht von `sw.js` vorab gecacht und ist nicht in `PRECACHE_URLS`; `CACHE_VERSION` bleibt deshalb bei `'v8'`.
+
+### GitHub Pages
+
+`.github/workflows/pages.yml` läuft bei Push auf `main` und manuellem Dispatch, führt nach erfolgreichem `npm run check` `npm run stage:site` aus, lädt `_site` als Pages-Artefakt hoch und veröffentlicht über `actions/deploy-pages`. Die App läuft unter dem Unterpfad `https://<user>.github.io/smarter-eat/`; alle Laufzeit-URLs sind relativ. GitHub Pages wertet `_headers` nicht aus (`_site/_headers` wird dort nur als inerte Datei veröffentlicht); auf Pages gilt weiterhin ausschließlich die CSP-Meta in `index.html` sowie die Standard-Header des statischen Hosts. Da Routen nur im Speicher gehalten werden (keine History-API-Tiefenpfade), sind keine Server-Rewrites nötig.
+
+### Cloudflare Workers
+
+Das zweite Ziel ist ein reiner Static-Assets-Worker ohne eigenen Worker-Handler, ohne Backend, ohne KI-Proxy und ohne Bindings oder Routen. `wrangler.jsonc` definiert den Worker `smarter-eat` (gültiges JSON, `./_site`, `assets.html_handling: "none"`, `assets.not_found_handling: "single-page-application"`, `workers_dev: true`). Die App wird standardmäßig unter `https://smarter-eat.<subdomain>.workers.dev/` (Wurzel-Origin) ausgeliefert; ein eigenes Domain- oder Routen-Setup ist nicht konfiguriert.
+
+`.github/workflows/cloudflare.yml` läuft bei Push auf `main` und manuellem `workflow_dispatch`, hat nur `contents: read`, führt `npm ci`, die Playwright-Chromium-Installation und `npm run check` aus, staged mit `npm run stage:site` und deployt anschließend mit `cloudflare/wrangler-action@v3` (`command: deploy`, `packageManager: npm`). Die Action verwendet die exakt gepinnte Wrangler-DevDependency (`wrangler` 4.x, kein separates `wranglerVersion`-Input). Benötigte GitHub-Repository- bzw. Environment-Secrets:
+
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+
+Secrets werden nie ausgegeben, geloggt oder in Dateien/URLs geschrieben; fehlende oder falsch berechtigte Secrets lassen den Deploy-Job sichtbar fehlschlagen. `_headers` wird von Cloudflare Workers Static Assets ausgewertet und auf statische Antworten angewendet:
+
+- Für alle Pfade (`/*`): `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` (nur als HTTP-Header, da `frame-ancestors` in Meta-CSP ignoriert wird) und eine restriktive `Permissions-Policy` (`accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()`). Die bestehende CSP-Meta in `index.html` bleibt unverändert; beide Policies gelten additiv.
+- `Cache-Control: no-cache` für `/`, `/index.html`, `/manifest.webmanifest` und `/sw.js`.
+
+Die HTTP-`no-cache`-Regeln stellen sicher, dass Browser `sw.js`, `index.html` und `manifest.webmanifest` revalidieren. Die Service-Worker-Cache-first-Strategie bleibt davon unberührt: Bei Änderungen an Laufzeitdateien muss weiterhin `CACHE_VERSION` in `sw.js` erhöht und `PRECACHE_URLS` gepflegt werden; `_headers` ersetzt diesen Mechanismus nicht.
+
+### Lokale Vorschau und lokaler Deploy
+
+```bash
+npm run stage:site                 # erzeugt sauberes _site inklusive _headers
+npm run preview:cloudflare         # stage:site + wrangler dev (lokal, ohne Cloudflare-Zugangsdaten)
+npm run deploy:cloudflare          # stage:site + wrangler deploy (benötigt Betreiber-Zugangsdaten)
+npm run deploy:cloudflare:dry-run  # optional: lokale Konfigurationsprüfung ohne Upload
+```
+
+Für einen lokalen Deploy müssen `CLOUDFLARE_API_TOKEN` und `CLOUDFLARE_ACCOUNT_ID` in der Shell-Umgebung gesetzt sein; die Werte gehören nicht ins Repository. `.wrangler/` (lokaler Wrangler-Zustand) und `.dev.vars` sind in `.gitignore`. Es gibt weiterhin **keinen** Build-Schritt, keine Laufzeit-Abhängigkeiten (`dependencies` bleibt leer) und keinen Bundler; `wrangler` ist ausschließlich Development-/CI-Werkzeug. Nach einem Cloudflare-Deploy können die Header mit `curl -I` auf `/`, `/index.html`, `/manifest.webmanifest` und `/sw.js` geprüft werden; `/index.html` muss ohne Redirect `200` liefern.
+
+Die beiden Ziele sind unterschiedliche Origins. Lokale Daten in PGlite/IndexedDB sind origin-gebunden: Ein Wechsel zwischen GitHub Pages (`/smarter-eat/`) und Cloudflare Workers (`workers.dev`) zeigt getrennte lokale Datenbanken. Zur Übertragung dient die vorhandene Sicherung (Export/Import) in den Einstellungen; es gibt keine automatische Synchronisation zwischen den Zielen.
 
 ## PGlite-Vendoring und Aktualisierung
 
@@ -97,7 +131,7 @@ PGlite wird nicht zur Laufzeit von einem CDN geladen, sondern vollständig unter
 
 `sw.js` verwendet eine cache-first-Strategie für gleich-originige GET-Anfragen der App-Shell und fällt bei Navigationen auf `index.html` zurück. Nicht-GET-Anfragen (insbesondere KI-`POST`s), cross-origin Anfragen und `/chat/completions` werden **nie** abgefangen oder gecacht. Die Vorschau-Liste (`PRECACHE_URLS`) wird beim Install atomar über `cache.addAll` vorab gecacht.
 
-**Wichtig:** Bei jeder Änderung an Laufzeitdateien (`index.html`, `manifest.webmanifest`, `styles/`, `icons/`, `src/`, `vendor/`) muss `CACHE_VERSION` in `sw.js` erhöht werden (z. B. von `'v7'` auf `'v8'`; aktuelle Cache-Version ist `'v8'` / `smarter-eat-shell-v8`). Ebenso müssen neue Laufzeitdateien in `PRECACHE_URLS` aufgenommen werden. Durch die cache-first-Strategie und die Bereinigung alter Cache-Namen beim Aktivieren erhalten Clients sonst weiterhin die alte Version. Neue Service-Worker-Versionen rufen `skipWaiting()` und `clients.claim()` auf; ein Hinweis auf eine neue Version wird in der App nicht-intrusiv angezeigt.
+**Wichtig:** Bei jeder Änderung an Laufzeitdateien (`index.html`, `manifest.webmanifest`, `styles/`, `icons/`, `src/`, `vendor/`) muss `CACHE_VERSION` in `sw.js` erhöht werden (z. B. von `'v7'` auf `'v8'`; aktuelle Cache-Version ist `'v8'` / `smarter-eat-shell-v8`). Ebenso müssen neue Laufzeitdateien in `PRECACHE_URLS` aufgenommen werden. Durch die cache-first-Strategie und die Bereinigung alter Cache-Namen beim Aktivieren erhalten Clients sonst weiterhin die alte Version. Neue Service-Worker-Versionen rufen `skipWaiting()` und `clients.claim()` auf; ein Hinweis auf eine neue Version wird in der App nicht-intrusiv angezeigt. Auf Cloudflare ergänzt `_headers` für `/`, `/index.html`, `/manifest.webmanifest` und `/sw.js` die HTTP-Revalidierung (`Cache-Control: no-cache`), ersetzt aber nicht das Erhöhen von `CACHE_VERSION`; `_headers` ist nicht Teil von `PRECACHE_URLS` und wird vom Service Worker nicht gecacht.
 
 Hinweis: Beim allerersten Besuch kann der Service Worker noch nicht offline dienen; erst nach erfolgreichem Laden und Aktivierung sind App-Shell und lokale Daten offline verfügbar.
 
@@ -131,6 +165,6 @@ Dateien liegen jeweils unter `src/smarter-eat/<bc>/{boundary,control,entity}/`. 
 
 ## Rollback / Betrieb
 
-Die App wird als statische Dateisammlung über GitHub Pages ausgeliefert; ein Rollback entspricht dem erneuten Deploy eines früheren Commits. Lokale Browserdaten bleiben dabei erhalten. Schema-Migrationen sind versioniert; aktueller Stand ist Schema v3 (Migration v3). Die Foto-Erfassung ist rein flüchtig und benötigt keine Schema- oder Backup-Änderung; erfolgreiche Foto-Durchläufe werden als gewöhnliche Text-Chat-Nachrichten, Durchläufe und Vorschläge gespeichert. Künftige Änderungen sollten additiv als neue Migrationsversion erfolgen. Downgrades nach einer neueren Schemaversion werden im MVP nicht unterstützt; ältere App-Versionen (Schema v2) exportieren/importieren nur Schema 2 und ignorieren die neuen Tabellen, während Schema-2-Sicherungen von der aktuellen Version weiterhin importiert werden können.
+Die App wird als statische Dateisammlung über GitHub Pages und Cloudflare Workers ausgeliefert. Ein Rollback entspricht dem erneuten Deploy eines früheren Commits über den jeweiligen Workflow (Push eines Revert-Commits oder `workflow_dispatch`) oder bei Cloudflare zusätzlich einem Wrangler-Versions-Rollback (`wrangler rollback`). Lokale Browserdaten bleiben je Origin erhalten; ein Deployment-Rollback verursacht keinen Schema-Downgrade. Bei Wiederherstellung einer älteren Laufzeitversion gelten weiterhin die Hinweise zu `CACHE_VERSION` und „Cache leeren und neu laden“. Schema-Migrationen sind versioniert; aktueller Stand ist Schema v3 (Migration v3). Die Foto-Erfassung ist rein flüchtig und benötigt keine Schema- oder Backup-Änderung; erfolgreiche Foto-Durchläufe werden als gewöhnliche Text-Chat-Nachrichten, Durchläufe und Vorschläge gespeichert. Künftige Änderungen sollten additiv als neue Migrationsversion erfolgen. Downgrades nach einer neueren Schemaversion werden im MVP nicht unterstützt; ältere App-Versionen (Schema v2) exportieren/importieren nur Schema 2 und ignorieren die neuen Tabellen, während Schema-2-Sicherungen von der aktuellen Version weiterhin importiert werden können.
 
 Bekannte Einschränkung (Assumption A4): Es wird eine einzelne PGlite-Verbindung / ein aktiver Tab angenommen; gleichzeitige Schreibzugriffe mehrerer Tabs werden im MVP nicht unterstützt.

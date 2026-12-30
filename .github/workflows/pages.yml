@@ -37,9 +37,7 @@ jobs:
         run: npm run check
 
       - name: Prepare static site (runtime files only)
-        run: |
-          mkdir -p _site
-          cp -R index.html manifest.webmanifest sw.js styles icons src vendor _site/
+        run: npm run stage:site
 
       - name: Configure Pages
         uses: actions/configure-pages@v6
