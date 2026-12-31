@@ -137,13 +137,18 @@ export function mountChatView(
   const photoActionButtons = document.createElement('div');
   photoActionButtons.className = 'form-actions';
 
+  const photoSendButton = document.createElement('button');
+  photoSendButton.type = 'button';
+  photoSendButton.textContent = 'Foto senden';
+  photoSendButton.dataset.testid = 'chat-photo-send';
+
   const photoRemoveButton = document.createElement('button');
   photoRemoveButton.type = 'button';
   photoRemoveButton.className = 'secondary';
   photoRemoveButton.textContent = 'Foto entfernen';
   photoRemoveButton.dataset.testid = 'chat-photo-remove';
 
-  photoActionButtons.append(photoRemoveButton);
+  photoActionButtons.append(photoSendButton, photoRemoveButton);
   photoPreview.append(photoImage, photoNote, photoStatus, photoActionButtons);
 
   chatForm.append(
@@ -210,9 +215,10 @@ export function mountChatView(
   function updateChatControls() {
     const canInteract = Boolean(state && state.canSend && !busy && !disposed);
     chatInput.disabled = !canInteract;
-    sendButton.disabled = !canInteract;
+    sendButton.disabled = !canInteract || Boolean(pendingPhotoDataUrl);
     photoSelectButton.disabled = !canInteract;
     photoInput.disabled = !canInteract;
+    photoSendButton.disabled = !canInteract || !pendingPhotoDataUrl;
     photoRemoveButton.disabled = disposed || busy;
     clearButton.disabled =
       !state || busy || state.messages.length === 0 || isLatestTurnPending();
@@ -320,6 +326,52 @@ export function mountChatView(
     renderPhotoPreview();
     if (!disposed && photoSelectButton.isConnected) {
       photoSelectButton.focus();
+    }
+  });
+
+  photoSendButton.addEventListener('click', async () => {
+    if (
+      disposed ||
+      busy ||
+      !state ||
+      !state.canSend ||
+      !pendingPhotoDataUrl
+    ) {
+      return;
+    }
+    clearChatError();
+    busy = true;
+    updateChatControls();
+    setPhotoStatus('Foto wird ausgewertet …');
+    try {
+      const nextState = await chatConversation.sendPhotoMessage({
+        photoDataUrl: pendingPhotoDataUrl,
+        text: chatInput.value,
+        isOnline: isOnlineNow(),
+      });
+      if (disposed) {
+        return;
+      }
+      pendingPhotoDataUrl = null;
+      photoInput.value = '';
+      chatInput.value = '';
+      clearPhotoStatus();
+      state = nextState;
+      renderPhotoPreview();
+      renderState();
+      if (chatInput.isConnected) {
+        chatInput.focus();
+      }
+    } catch (error) {
+      if (!disposed) {
+        clearPhotoStatus();
+        setChatError(chatErrorMessage(error));
+      }
+    } finally {
+      busy = false;
+      if (!disposed) {
+        updateChatControls();
+      }
     }
   });
 
@@ -672,50 +724,24 @@ export function mountChatView(
 
   chatForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (disposed || busy || !state || !state.canSend) {
+    if (disposed || busy || !state || !state.canSend || pendingPhotoDataUrl) {
       return;
     }
-    const photoDataUrl = pendingPhotoDataUrl;
-    clearChatError();
     busy = true;
+    clearChatError();
     updateChatControls();
     try {
-      if (photoDataUrl) {
-        setPhotoStatus('Foto wird ausgewertet …');
-        const nextState = await chatConversation.sendPhotoMessage({
-          photoDataUrl,
-          text: chatInput.value,
-          isOnline: isOnlineNow(),
-        });
-        if (disposed) {
-          return;
-        }
-        pendingPhotoDataUrl = null;
-        photoInput.value = '';
-        chatInput.value = '';
-        clearPhotoStatus();
-        state = nextState;
-        renderPhotoPreview();
-        renderState();
-        if (chatInput.isConnected) {
-          chatInput.focus();
-        }
-      } else {
-        const nextState = await chatConversation.sendMessage(chatInput.value, {
-          isOnline: isOnlineNow(),
-        });
-        if (disposed) {
-          return;
-        }
-        state = nextState;
-        chatInput.value = '';
-        renderState();
+      const nextState = await chatConversation.sendMessage(chatInput.value, {
+        isOnline: isOnlineNow(),
+      });
+      if (disposed) {
+        return;
       }
+      state = nextState;
+      chatInput.value = '';
+      renderState();
     } catch (error) {
       if (!disposed) {
-        if (photoDataUrl) {
-          clearPhotoStatus();
-        }
         setChatError(chatErrorMessage(error));
       }
     } finally {

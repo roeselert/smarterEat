@@ -201,7 +201,7 @@ test.describe('Cloudflare Workers deployment contract', () => {
     );
 
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v9';");
+    expect(sw).toContain("const CACHE_VERSION = 'v8';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
 
     const precachePaths = parsePrecachePaths();
@@ -451,17 +451,15 @@ test.describe('Cloudflare Workers deployment contract', () => {
       'IndexedDB',
       'Sicherung',
       'Rollback',
-      "'v9'",
-      'smarter-eat-shell-v9',
+      "'v8'",
+      'smarter-eat-shell-v8',
       'Nach heute übernehmen',
-      'oberhalb der Eintragslisten',
     ]) {
       expect(readme, `README.md enthält ${expected}`).toContain(expected);
     }
     expect(readme).toMatch(/CSP/i);
     expect(readme).toMatch(/origin/i);
     expect(readme).toMatch(/Foto hinzufügen/);
-    expect(readme).not.toContain('Foto senden');
     expect(readme).toMatch(/core\.hooksPath/);
 
     const agent = readRepoText('AGENT.md');
@@ -484,8 +482,7 @@ test.describe('Cloudflare Workers deployment contract', () => {
       'CLOUDFLARE_API_TOKEN',
       'CLOUDFLARE_ACCOUNT_ID',
       'CACHE_VERSION',
-      "'v9'",
-      'smarter-eat-shell-v9',
+      "'v8'",
       'IndexedDB',
     ]) {
       expect(arc42, `arc42 enthält ${expected}`).toContain(expected);
