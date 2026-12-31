@@ -336,6 +336,12 @@ async function tabToTestId(page, testId, { maxPresses = 200 } = {}) {
   throw new Error(`Konnte ${testId} nicht per Tab erreichen.`);
 }
 
+async function expectNoSeparatePhotoSend(page) {
+  await expect(page.getByTestId('chat-photo-send')).toHaveCount(0);
+  await expect(page.getByText('Foto senden')).toHaveCount(0);
+  await expect(page.getByTestId('chat-send')).toHaveText('Senden');
+}
+
 async function seriousViolations(page) {
   const results = await new AxeBuilder({ page }).analyze();
   return results.violations
@@ -362,8 +368,10 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
 
     // Unconfigured fallback stays text-based and disables the photo action.
     await expect(page.getByTestId('manual-fallback')).toBeVisible();
+    await expect(page.getByTestId('chat-send')).toBeDisabled();
     await expect(page.getByTestId('chat-photo-select')).toBeDisabled();
     await expect(page.getByTestId('chat-photo-input')).toBeDisabled();
+    await expectNoSeparatePhotoSend(page);
     await expect(page.getByTestId('manual-fallback').locator('input[type="file"]')).toHaveCount(
       0,
     );
@@ -399,12 +407,11 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(page.getByTestId('chat-photo-image')).toHaveAttribute('alt', PHOTO_ALT);
     await expect(page.getByTestId('chat-photo-note')).toHaveText(PHOTO_NOTE);
     await expect(page.getByTestId('chat-photo-status')).toHaveAttribute('role', 'status');
-    await expect(page.getByTestId('chat-photo-send')).toHaveText('Foto senden');
+    await expectNoSeparatePhotoSend(page);
     await expect(page.getByTestId('chat-photo-remove')).toHaveText('Foto entfernen');
     await expect(page.getByTestId('chat-error')).toHaveAttribute('role', 'alert');
     await expect(page.getByTestId('chat-input')).toBeEnabled();
     await expect(page.getByTestId('chat-send')).toBeEnabled();
-    await expect(page.getByTestId('chat-photo-send')).toBeHidden();
     expect(diagnostics.pageErrors).toEqual([]);
     expect(await getCspViolations(page)).toEqual([]);
   });
@@ -421,8 +428,9 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     const input = page.getByTestId('chat-photo-input');
     const preview = page.getByTestId('chat-photo-preview');
     const image = page.getByTestId('chat-photo-image');
-    const send = page.getByTestId('chat-photo-send');
+    const send = page.getByTestId('chat-send');
     const remove = page.getByTestId('chat-photo-remove');
+    await expectNoSeparatePhotoSend(page);
 
     const jpeg = await createCanvasImageBuffer(page, {
       mimeType: 'image/jpeg',
@@ -455,7 +463,9 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       await expect(remove).toBeEnabled();
       await expect(select).toBeEnabled();
       expect(await input.inputValue()).toBe('');
-      await expect(page.getByTestId('chat-send')).toBeDisabled();
+      // FR-2: shared send button stays enabled while a valid preview is active.
+      await expect(send).toBeEnabled();
+      await expect(page.getByTestId('chat-photo-send')).toHaveCount(0);
       const state = await previewState(page);
       expect(state.src.startsWith('data:image/jpeg;base64,')).toBe(true);
       expect(state.naturalWidth).toBeGreaterThan(0);
@@ -468,7 +478,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       await expect(preview).toBeHidden();
       expect(await image.getAttribute('src')).toBeNull();
       expect(await input.inputValue()).toBe('');
-      await expect(page.getByTestId('chat-send')).toBeEnabled();
+      await expect(send).toBeEnabled();
       await expect(select).toBeFocused();
       expect(stub.requests).toHaveLength(0);
     }
@@ -550,7 +560,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       await expect(preview).toBeHidden();
       expect(await image.getAttribute('src')).toBeNull();
       expect(await input.inputValue()).toBe('');
-      await expect(page.getByTestId('chat-photo-send')).toBeHidden();
+      await expectNoSeparatePhotoSend(page);
       await expect(page.getByTestId('chat-send')).toBeEnabled();
       expect(stub.requests).toHaveLength(0);
       await expect(page.getByTestId('chat-message')).toHaveCount(0);
@@ -582,7 +592,8 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(error).toHaveText('');
     await expect(preview).toBeVisible();
     await expect(image).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
-    await expect(page.getByTestId('chat-photo-send')).toBeEnabled();
+    await expectNoSeparatePhotoSend(page);
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
     await page.getByTestId('chat-photo-remove').click();
     await expect(preview).toBeHidden();
 
@@ -634,7 +645,9 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(await transientFindings(page, [marker, filename], { includeDom: false })).toEqual([]);
 
     await page.getByTestId('chat-input').fill('  Mein Mittagessen  ');
-    await page.getByTestId('chat-photo-send').click();
+    await expectNoSeparatePhotoSend(page);
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
 
     await expect(preview).toBeHidden();
@@ -643,8 +656,9 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(await page.getByTestId('chat-input').inputValue()).toBe('');
     await expect(page.getByTestId('chat-photo-status')).toHaveText('');
     await expect(page.getByTestId('chat-error')).toHaveText('');
-    await expect(page.getByTestId('chat-photo-send')).toBeDisabled();
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
     await expect(page.getByTestId('chat-photo-select')).toBeEnabled();
+    await expectNoSeparatePhotoSend(page);
 
     const messages = page.getByTestId('chat-message');
     await expect(messages.nth(0)).toHaveAttribute('data-role', 'user');
@@ -765,7 +779,9 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await choosePhoto(page, { name: 'foto-ohne-caption.png', mimeType: 'image/png', buffer: png });
     const dataUrl = await page.getByTestId('chat-photo-image').getAttribute('src');
     const marker = photoMarker(dataUrl);
-    await page.getByTestId('chat-photo-send').click();
+    await expectNoSeparatePhotoSend(page);
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
 
     const messages = page.getByTestId('chat-message');
@@ -814,6 +830,81 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(await getCspViolations(page)).toEqual([]);
   });
 
+  test('FR-2: shared chat-send routes text without photo, photo with preview and text after removing preview', async ({
+    page,
+  }) => {
+    const diagnostics = await installDiagnostics(page);
+    const stub = await installAiStub(page);
+    stub.respondFixture('clarification.json');
+    await openConfiguredChat(page);
+
+    // Empty text without a photo keeps the existing German validation error.
+    await expectNoSeparatePhotoSend(page);
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
+    await page.getByTestId('chat-send').click();
+    await expect(page.getByTestId('chat-error')).toHaveText(ERROR_MESSAGES.invalidMessage);
+    await expect(page.getByTestId('chat-error')).toHaveAttribute('role', 'alert');
+    await expect(page.getByTestId('chat-message')).toHaveCount(0);
+    expect(stub.requests).toHaveLength(0);
+
+    // Plain text without a photo uses the existing text send path, no image payload.
+    await page.getByTestId('chat-input').fill('Nur eine Nachricht');
+    await page.getByTestId('chat-send').click();
+    await waitForChatMessages(page, 2);
+    await expect(page.getByTestId('chat-error')).toHaveText('');
+    expect(stub.requests).toHaveLength(1);
+    expect(stub.requests[0].body.messages).toHaveLength(2);
+    expect(stub.requests[0].body.messages[1]).toEqual({
+      role: 'user',
+      content: 'Nur eine Nachricht',
+    });
+    expect(JSON.stringify(stub.requests[0].body)).not.toContain('image_url');
+    expect(stub.requests[0].bodyText).not.toContain('data:image');
+
+    // With an active preview, chat-send sends the photo (+ caption), never text only.
+    const png = createPngBuffer({ width: 52, height: 40, pattern: 'solid', seed: 3 });
+    await choosePhoto(page, { name: 'text-oder-foto.png', mimeType: 'image/png', buffer: png });
+    await expect(page.getByTestId('chat-photo-preview')).toBeVisible();
+    const dataUrl = await page.getByTestId('chat-photo-image').getAttribute('src');
+    await page.getByTestId('chat-input').fill('Mit Foto');
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
+    await expect(page.getByTestId('chat-photo-send')).toHaveCount(0);
+    await page.getByTestId('chat-send').click();
+    await waitForChatMessages(page, 4);
+    await expect(page.getByTestId('chat-photo-preview')).toBeHidden();
+    expect(stub.requests).toHaveLength(2);
+    const photoUserMessage = stub.requests[1].body.messages.at(-1);
+    expect(photoUserMessage.role).toBe('user');
+    expect(Array.isArray(photoUserMessage.content)).toBe(true);
+    expect(photoUserMessage.content[0].text).toContain('Mit Foto');
+    expect(photoUserMessage.content).toContainEqual({
+      type: 'image_url',
+      image_url: { url: dataUrl },
+    });
+    expect(
+      stub.requests[1].body.messages.filter(
+        (message) => typeof message.content === 'string' && message.content === 'Mit Foto',
+      ),
+    ).toEqual([]);
+
+    // Removing the preview discards the photo; chat-send then sends text only.
+    await choosePhoto(page, { name: 'entfernt.png', mimeType: 'image/png', buffer: png });
+    await expect(page.getByTestId('chat-photo-preview')).toBeVisible();
+    await expect(page.getByTestId('chat-photo-send')).toHaveCount(0);
+    await page.getByTestId('chat-photo-remove').click();
+    await expect(page.getByTestId('chat-photo-preview')).toBeHidden();
+    await page.getByTestId('chat-input').fill('Ohne Foto');
+    await page.getByTestId('chat-send').click();
+    await waitForChatMessages(page, 6);
+    expect(stub.requests).toHaveLength(3);
+    const afterRemoveUserMessage = stub.requests[2].body.messages.at(-1);
+    expect(afterRemoveUserMessage).toEqual({ role: 'user', content: 'Ohne Foto' });
+    expect(JSON.stringify(stub.requests[2].body)).not.toContain('image_url');
+    expect(JSON.stringify(stub.requests[2].body)).not.toContain('data:image');
+    expect(diagnostics.pageErrors).toEqual([]);
+    expect(await getCspViolations(page)).toEqual([]);
+  });
+
   test('FR-2/FR-3: caption boundaries 2000 accepted and 2001 rejected without request or persistence', async ({
     page,
   }) => {
@@ -826,7 +917,8 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await choosePhoto(page, { name: 'caption-grenze.png', mimeType: 'image/png', buffer: png });
     const caption2000 = 'a'.repeat(2000);
     await page.getByTestId('chat-input').fill(caption2000);
-    await page.getByTestId('chat-photo-send').click();
+    await expectNoSeparatePhotoSend(page);
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
     await expect(page.getByTestId('chat-message').nth(0).locator('.chat-content')).toHaveText(
       caption2000,
@@ -840,9 +932,10 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await choosePhoto(page, { name: 'caption-zu-lang.png', mimeType: 'image/png', buffer: png });
     const caption2001 = 'b'.repeat(2001);
     await page.getByTestId('chat-input').fill(caption2001);
-    await page.getByTestId('chat-photo-send').click();
+    await page.getByTestId('chat-send').click();
     await expect(page.getByTestId('chat-error')).toHaveText(ERROR_MESSAGES.invalidMessage);
     await expect(page.getByTestId('chat-error')).toHaveAttribute('role', 'alert');
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
     await expect(page.getByTestId('chat-photo-preview')).toBeVisible();
     await expect(page.getByTestId('chat-photo-image')).toHaveAttribute(
       'src',
@@ -933,7 +1026,8 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       markers.push(marker, scenario.name);
 
       await page.getByTestId('chat-input').fill('Fehlerfall');
-      await page.getByTestId('chat-photo-send').click();
+      await expectNoSeparatePhotoSend(page);
+      await page.getByTestId('chat-send').click();
       await expect(error).toHaveText(ERROR_MESSAGES.inferenceFailed);
       await expect(error).toHaveAttribute('role', 'alert');
       await expect(error).not.toContainText('POST');
@@ -943,9 +1037,9 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       await expect(preview).toBeVisible();
       expect(await image.getAttribute('src')).toBe(dataUrl);
       await expect(page.getByTestId('chat-input')).toHaveValue('Fehlerfall');
-      await expect(page.getByTestId('chat-photo-send')).toBeEnabled();
+      await expect(page.getByTestId('chat-input')).toBeEnabled();
+      await expect(page.getByTestId('chat-send')).toBeEnabled();
       await expect(page.getByTestId('chat-photo-remove')).toBeEnabled();
-      await expect(page.getByTestId('chat-send')).toBeDisabled();
       await expect(page.getByTestId('chat-message')).toHaveCount(0);
       await expect(page.getByTestId('ai-error')).toHaveCount(0);
       await expect(page.getByTestId('ai-retry')).toHaveCount(0);
@@ -1002,13 +1096,15 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     const dataUrl = await page.getByTestId('chat-photo-image').getAttribute('src');
     const marker = photoMarker(dataUrl);
 
-    await page.getByTestId('chat-photo-send').click();
+    await page.getByTestId('chat-send').click();
     await expect(page.getByTestId('chat-error')).toHaveText(ERROR_MESSAGES.inferenceFailed);
     await expect(page.getByTestId('chat-photo-preview')).toBeVisible();
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
+    await expect(page.getByTestId('chat-photo-remove')).toBeEnabled();
     expect(stub.requests).toHaveLength(1);
 
     stub.respondFixture('proposal.json');
-    await page.getByTestId('chat-photo-send').click();
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
     await expect(page.getByTestId('chat-photo-preview')).toBeHidden();
     expect(await page.getByTestId('chat-photo-image').getAttribute('src')).toBeNull();
@@ -1061,8 +1157,9 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     const marker = photoMarker(dataUrl);
     await page.getByTestId('chat-input').fill('Doppelklick');
 
+    await expectNoSeparatePhotoSend(page);
     await page.evaluate(() => {
-      const button = document.querySelector('[data-testid="chat-photo-send"]');
+      const button = document.querySelector('[data-testid="chat-send"]');
       button.click();
       button.click();
     });
@@ -1075,7 +1172,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(page.getByTestId('chat-send')).toBeDisabled();
     await expect(page.getByTestId('chat-photo-select')).toBeDisabled();
     await expect(page.getByTestId('chat-photo-input')).toBeDisabled();
-    await expect(page.getByTestId('chat-photo-send')).toBeDisabled();
+    await expect(page.getByTestId('chat-photo-send')).toHaveCount(0);
     await expect(page.getByTestId('chat-photo-remove')).toBeDisabled();
     await expect(page.getByTestId('chat-clear-history')).toBeDisabled();
 
@@ -1101,7 +1198,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(page.getByTestId('chat-photo-select')).toBeEnabled();
     await expect(page.getByTestId('chat-input')).toBeEnabled();
     await expect(page.getByTestId('chat-send')).toBeEnabled();
-    await expect(page.getByTestId('chat-photo-send')).toBeDisabled();
+    await expect(page.getByTestId('chat-photo-send')).toHaveCount(0);
     expect(stub.requests).toHaveLength(1);
     expect(requestRecord.body.messages[1].content[1].image_url.url).toBe(dataUrl);
     expect(stub.requests[0].bodyText).toContain(marker);
@@ -1135,7 +1232,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(select).toBeDisabled();
     await expect(input).toBeDisabled();
     await expect(page.getByTestId('chat-send')).toBeDisabled();
-    await expect(page.getByTestId('chat-photo-send')).toBeDisabled();
+    await expect(page.getByTestId('chat-photo-send')).toHaveCount(0);
     await expect(page.getByTestId('chat-photo-remove')).toBeEnabled();
     await expect(preview).toBeVisible();
     expect(stub.requests).toHaveLength(0);
@@ -1160,17 +1257,18 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     const marker = photoMarker(dataUrl);
 
     await setOffline(context, page, true);
-    await expect(page.getByTestId('chat-photo-send')).toBeDisabled();
+    await expect(page.getByTestId('chat-send')).toBeDisabled();
     await expect(page.getByTestId('chat-photo-remove')).toBeEnabled();
     await expect(preview).toBeVisible();
     await setOffline(context, page, false);
     await expect(select).toBeEnabled();
-    await expect(page.getByTestId('chat-photo-send')).toBeEnabled();
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
     await expect(preview).toBeVisible();
     expect(await page.getByTestId('chat-photo-image').getAttribute('src')).toBe(dataUrl);
 
     await page.getByTestId('chat-input').fill('Offline dann online');
-    await page.getByTestId('chat-photo-send').click();
+    await expectNoSeparatePhotoSend(page);
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
     await expect(preview).toBeHidden();
     await expect(page.getByTestId('chat-message').nth(0)).toContainText('Offline dann online');
@@ -1407,7 +1505,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(page.getByTestId('chat-photo-preview')).toBeVisible();
     const dataUrl = await page.getByTestId('chat-photo-image').getAttribute('src');
     const marker = photoMarker(dataUrl);
-    await page.getByTestId('chat-photo-send').click();
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
     await expect(page.getByTestId('proposal-review')).toBeVisible();
 
@@ -1540,7 +1638,8 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await expect(page.getByTestId('chat-photo-note')).toHaveText(PHOTO_NOTE);
     await expect(page.getByTestId('chat-photo-status')).toHaveAttribute('role', 'status');
     await expect(page.getByTestId('chat-error')).toHaveAttribute('role', 'alert');
-    await expect(page.getByTestId('chat-photo-send')).toHaveText('Foto senden');
+    await expectNoSeparatePhotoSend(page);
+    await expect(page.getByTestId('chat-send')).toBeEnabled();
     await expect(page.getByTestId('chat-photo-remove')).toHaveText('Foto entfernen');
 
     const previewViolations = await seriousViolations(page);
@@ -1566,8 +1665,8 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       buffer: png,
     });
     await expect(preview).toBeVisible();
-    await tabToTestId(page, 'chat-photo-send');
-    await expect(page.getByTestId('chat-photo-send')).toBeFocused();
+    await tabToTestId(page, 'chat-send');
+    await expect(page.getByTestId('chat-send')).toBeFocused();
     await page.keyboard.press('Enter');
     await waitForChatMessages(page, 2);
     await expect(page.getByTestId('proposal-review')).toBeVisible();
@@ -1599,9 +1698,10 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       metrics.overflow,
       `Horizontaler Überlauf bei Foto-Vorschau 360px: ${JSON.stringify(metrics)}`,
     ).toBeLessThanOrEqual(0);
+    await expectNoSeparatePhotoSend(page);
     const controlBoxes = await page
       .locator(
-        '[data-testid="chat-photo-select"], [data-testid="chat-photo-send"], [data-testid="chat-photo-remove"]',
+        '[data-testid="chat-photo-select"], [data-testid="chat-send"], [data-testid="chat-photo-remove"]',
       )
       .evaluateAll((elements) =>
         elements.map((element) => {
@@ -1616,7 +1716,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
       expect(box.right).toBeLessThanOrEqual(360.5);
     }
 
-    await page.getByTestId('chat-photo-send').click();
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
     await expect(page.getByTestId('proposal-review')).toBeVisible();
     metrics = await horizontalOverflow(page);
@@ -1673,7 +1773,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
 
     await page.getByTestId('chat-input').fill('Performance Foto');
     const sendStart = Date.now();
-    await page.getByTestId('chat-photo-send').click();
+    await page.getByTestId('chat-send').click();
     await waitForChatMessages(page, 2);
     await expect(page.getByTestId('chat-photo-preview')).toBeHidden();
     await expect(page.getByTestId('proposal-review')).toBeVisible();
@@ -1699,13 +1799,13 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     expect(await getCspViolations(page)).toEqual([]);
   });
 
-  test('FR-5/NFR-4/NFR-6: PWA v8 precaches photo modules, offline reload works and README/package docs are updated', async ({
+  test('FR-5/NFR-4/NFR-6: PWA v9 precaches photo modules, offline reload works and README/package docs are updated', async ({
     page,
     context,
   }) => {
     const diagnostics = await installDiagnostics(page);
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v8';");
+    expect(sw).toContain("const CACHE_VERSION = 'v9';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
     expect(sw).toContain(
       "'./src/smarter-eat/chat-nutrition/entity/meal-photo.js'",
@@ -1733,9 +1833,10 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
 
     const readme = readRepoText('README.md');
     for (const expectedText of [
-      "'v8'",
-      'smarter-eat-shell-v8',
+      "'v9'",
+      'smarter-eat-shell-v9',
       'Foto hinzufügen',
+      '„Senden“',
       'accept="image/*"',
       'capture="environment"',
       'maximal 10 MB',
@@ -1747,6 +1848,23 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     ]) {
       expect(readme, `README enthält ${expectedText}`).toContain(expectedText);
     }
+    // FR-2/FR-4: no separate "Foto senden" UI instruction remains.
+    expect(readme, 'README enthält kein separates „Foto senden“ mehr').not.toContain(
+      'Foto senden',
+    );
+
+    // FR-2/FR-4: runtime source contains no removed photo-send control or hook.
+    for (const file of listRepoFiles('src')) {
+      const source = readRepoText(file);
+      expect(source, `${file} enthält chat-photo-send`).not.toContain('chat-photo-send');
+      expect(source, `${file} enthält photoSendButton`).not.toContain('photoSendButton');
+      expect(source, `${file} enthält „Foto senden“`).not.toContain('Foto senden');
+    }
+    const chatView = readRepoText('src/smarter-eat/chat-nutrition/boundary/chat-view.js');
+    expect(chatView).toContain("sendButton.textContent = 'Senden';");
+    expect(chatView).toContain('sendButton.disabled = !canInteract;');
+    expect(chatView).toContain('chatConversation.sendPhotoMessage({');
+    expect(chatView).toContain('chatConversation.sendMessage(chatInput.value');
 
     const pkg = JSON.parse(readRepoText('package.json'));
     expect(pkg.dependencies ?? {}).toEqual({});
@@ -1764,7 +1882,7 @@ test.describe('Mahlzeiten per Foto erfassen', () => {
     await startAppWithProfile(page);
     await waitForServiceWorker(page);
     const cacheName = serviceWorkerCacheName();
-    expect(cacheName).toBe('smarter-eat-shell-v8');
+    expect(cacheName).toBe('smarter-eat-shell-v9');
     const stored = await getStoredCacheUrls(page);
     expect(stored.names).toContain(cacheName);
     expect(

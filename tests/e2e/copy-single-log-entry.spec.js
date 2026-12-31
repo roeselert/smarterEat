@@ -185,6 +185,64 @@ function parsePrecacheUrls() {
   return [...match[1].matchAll(/'(\.\/[^']+)'/g)].map((entry) => entry[1]);
 }
 
+async function copyFeedbackPlacement(page) {
+  return page.evaluate(() => {
+    const view = document.querySelector('[data-testid="day-view"]');
+    const copySection = view?.querySelector('.day-copy-action') ?? null;
+    const status = view?.querySelector('[data-testid="copy-day-status"]') ?? null;
+    const error = view?.querySelector('[data-testid="copy-day-error"]') ?? null;
+    const metrics = view?.querySelector('.metrics-host') ?? null;
+    const foodList = view?.querySelector('[data-testid="past-food-list"]') ?? null;
+    const movementList = view?.querySelector('[data-testid="past-movement-list"]') ?? null;
+    const foodSection = foodList?.closest('.entry-section') ?? null;
+    const movementSection = movementList?.closest('.entry-section') ?? null;
+    const precedes = (first, second) =>
+      Boolean(
+        first &&
+          second &&
+          (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+    const rectTop = (element) => (element ? element.getBoundingClientRect().top : null);
+    return {
+      hasCopySection: Boolean(copySection),
+      copySectionClass: copySection?.className ?? null,
+      statusInCopySection: Boolean(status && copySection?.contains(status)),
+      errorInCopySection: Boolean(error && copySection?.contains(error)),
+      statusRole: status?.getAttribute('role') ?? null,
+      errorRole: error?.getAttribute('role') ?? null,
+      metricsBeforeCopySection: precedes(metrics, copySection),
+      copySectionBeforeFoodSection: precedes(copySection, foodSection),
+      copySectionBeforeMovementSection: precedes(copySection, movementSection),
+      statusBeforeFoodList: precedes(status, foodList),
+      statusBeforeMovementList: precedes(status, movementList),
+      errorBeforeFoodList: precedes(error, foodList),
+      errorBeforeMovementList: precedes(error, movementList),
+      copySectionTop: rectTop(copySection),
+      foodSectionTop: rectTop(foodSection),
+      movementSectionTop: rectTop(movementSection),
+    };
+  });
+}
+
+async function expectCopyFeedbackAboveEntryLists(page) {
+  const placement = await copyFeedbackPlacement(page);
+  expect(placement.hasCopySection, '.day-copy-action vorhanden').toBe(true);
+  expect(placement.copySectionClass).toContain('day-copy-action');
+  expect(placement.statusInCopySection).toBe(true);
+  expect(placement.errorInCopySection).toBe(true);
+  expect(placement.statusRole).toBe('status');
+  expect(placement.errorRole).toBe('alert');
+  expect(placement.metricsBeforeCopySection).toBe(true);
+  expect(placement.copySectionBeforeFoodSection).toBe(true);
+  expect(placement.copySectionBeforeMovementSection).toBe(true);
+  expect(placement.statusBeforeFoodList).toBe(true);
+  expect(placement.statusBeforeMovementList).toBe(true);
+  expect(placement.errorBeforeFoodList).toBe(true);
+  expect(placement.errorBeforeMovementList).toBe(true);
+  expect(placement.copySectionTop).toBeLessThan(placement.foodSectionTop);
+  expect(placement.copySectionTop).toBeLessThan(placement.movementSectionTop);
+}
+
 function entryRow(page, listTestId, description) {
   return page.getByTestId(listTestId).locator('li.entry-item', { hasText: description });
 }
@@ -224,6 +282,7 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
       ],
       movements: [{ description: 'Radfahren', kcal: 250 }],
     });
+    await expectCopyFeedbackAboveEntryLists(page);
 
     const placement = await page.evaluate(() => {
       const view = document.querySelector('[data-testid="day-view"]');
@@ -349,6 +408,8 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     const copyMs = Date.now() - clickStart;
     console.log(`[perf] single-entry copy-to-status: ${copyMs} ms`);
     expect(copyMs).toBeLessThan(1000);
+    await expect(status).toBeVisible();
+    await expectCopyFeedbackAboveEntryLists(page);
 
     await expect(error).toHaveText('');
     await expect(page.getByTestId('day-date')).toHaveAttribute('data-date', PAST_DAY);
@@ -418,6 +479,8 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     const error = page.getByTestId('copy-day-error');
     await copyButtonFor(page, 'past-movement-list', 'Radfahren').click();
     await expect(status).toHaveText('„Radfahren“ wurde nach heute übernommen.');
+    await expect(status).toBeVisible();
+    await expectCopyFeedbackAboveEntryLists(page);
     await expect(error).toHaveText('');
     await expect(page.getByTestId('day-date')).toHaveAttribute('data-date', PAST_DAY);
     await expect(page.getByTestId('past-food-list').locator('li')).toHaveCount(1);
@@ -558,6 +621,7 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     await openPastDay(page, PREVIOUS_DAY);
     await expect(page.getByTestId('past-food-list').locator('li')).toHaveCount(0);
     await expect(page.getByTestId('past-movement-list').locator('li')).toHaveCount(0);
+    await expectCopyFeedbackAboveEntryLists(page);
     await expect(page.getByTestId('copy-entry-to-today')).toHaveCount(0);
     await expect(page.getByTestId('copy-day-to-today')).toHaveCount(0);
     await expect(page.getByText(COPY_LABEL)).toHaveCount(0);
@@ -666,6 +730,8 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     await copyButtonFor(page, 'past-food-list', 'Suppe').click();
     await expect(error).toHaveText('Die Aktion ist fehlgeschlagen. Bitte Eingaben prüfen.');
     await expect(error).not.toContainText('simulierter Fehler');
+    await expect(error).toBeVisible();
+    await expectCopyFeedbackAboveEntryLists(page);
     await expect(status).toHaveText('');
     await expect(page.getByTestId('day-date')).toHaveAttribute('data-date', PAST_DAY);
     await expect(page.getByTestId('past-food-list').locator('li')).toHaveCount(1);
@@ -799,7 +865,7 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
       'App ist offline verfügbar.',
     );
     const storedBefore = await getStoredCacheUrls(page);
-    expect(storedBefore.names).toContain('smarter-eat-shell-v8');
+    expect(storedBefore.names).toContain('smarter-eat-shell-v9');
 
     await setOffline(context, page, true);
     await expect(page.getByTestId('network-status')).toHaveText('Offline');
@@ -939,6 +1005,7 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
       ],
       movements: [{ description: 'Radfahren', kcal: 250 }],
     });
+    await expectCopyFeedbackAboveEntryLists(page);
 
     const labels = await page
       .locator('[data-testid="copy-entry-to-today"]')
@@ -1013,11 +1080,11 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     expect(overflowAfter.overflow).toBeLessThanOrEqual(0);
   });
 
-  test('FR-4/NFR-1/NFR-2/NFR-4/NFR-6: cache v8, complete precache, schema v3, README docs, contract removal and static parameterized SQL', async () => {
+  test('FR-4/NFR-1/NFR-2/NFR-4/NFR-6: cache v9, complete precache, schema v3, README docs, contract removal and static parameterized SQL', async () => {
     const sw = readRepoText('sw.js');
-    expect(sw).toContain("const CACHE_VERSION = 'v8';");
+    expect(sw).toContain("const CACHE_VERSION = 'v9';");
     expect(sw).toContain('const CACHE_NAME = `smarter-eat-shell-${CACHE_VERSION}`;');
-    expect(serviceWorkerCacheName()).toBe('smarter-eat-shell-v8');
+    expect(serviceWorkerCacheName()).toBe('smarter-eat-shell-v9');
 
     const precacheUrls = parsePrecacheUrls();
     const precachePaths = precacheUrls
@@ -1044,10 +1111,12 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     expect(readme).toContain("source = 'manual'");
     expect(readme).toMatch(/hängt/);
     expect(readme).toMatch(/Duplikate/);
-    expect(readme).toContain("'v8'");
-    expect(readme).toContain('smarter-eat-shell-v8');
+    expect(readme).toContain('oberhalb der Eintragslisten');
+    expect(readme).toContain("'v9'");
+    expect(readme).toContain('smarter-eat-shell-v9');
     expect(readme).toContain('schemaVersion: 3');
     expect(readme).not.toContain('Einträge in heute übernehmen');
+    expect(readme).not.toContain('Foto senden');
 
     const dayLog = readRepoText('src/smarter-eat/daily-log/control/day-log.js');
     expect(dayLog).toContain('copyFoodEntryToToday');
@@ -1076,6 +1145,23 @@ test.describe('Einzelnen Eintrag nach heute übernehmen', () => {
     expect(dayView).toContain('copy-day-error');
     expect(dayView).toContain('copyFoodEntryToToday');
     expect(dayView).toContain('copyMovementEntryToToday');
+    // FR-1: feedback section is appended after metrics and before both entry lists.
+    const appendBlock = dayView.match(/section\.append\(([\s\S]*?)\);/);
+    expect(appendBlock, 'section.append in day-view.js').not.toBeNull();
+    const appendOrder = appendBlock[1]
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean);
+    expect(appendOrder.indexOf('metricsHost')).toBeGreaterThanOrEqual(0);
+    expect(appendOrder.indexOf('copySection')).toBeGreaterThan(
+      appendOrder.indexOf('metricsHost'),
+    );
+    expect(appendOrder.indexOf('copySection')).toBeLessThan(
+      appendOrder.indexOf('foodSection'),
+    );
+    expect(appendOrder.indexOf('copySection')).toBeLessThan(
+      appendOrder.indexOf('movementSection'),
+    );
 
     const entryForm = readRepoText('src/smarter-eat/daily-log/boundary/entry-form.js');
     expect(entryForm).not.toContain('NO_ENTRIES_TO_COPY');

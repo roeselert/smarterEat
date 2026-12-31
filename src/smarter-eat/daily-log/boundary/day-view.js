@@ -119,9 +119,9 @@ export function mountDayView(
     header,
     errorOutput,
     metricsHost,
+    copySection,
     foodSection,
     movementSection,
-    copySection,
     editHost,
     addHost,
   );
